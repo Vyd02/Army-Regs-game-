@@ -33,14 +33,21 @@ object Theme {
     fun update(c: WallpaperColors?): Boolean {
         if (c == null) return false
         val before = accent to onWall
-        accent = tone(c.primaryColor.toArgb(), .45f, 1f)
-        accent2 = tone((c.secondaryColor ?: c.tertiaryColor ?: c.primaryColor).toArgb(), .5f, .95f)
+        // The most colorful of the wallpaper's main colors, so a beige sky doesn't wash everything out.
+        val all = listOfNotNull(c.primaryColor, c.secondaryColor, c.tertiaryColor).map { it.toArgb() }
+        val vivid = all.maxBy(::saturation)
+        val light = c.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0
+        accent = tone(vivid, .45f, 1f)
+        accent2 = tone(all.firstOrNull { it != vivid } ?: vivid, .5f, .95f)
         iconBg = tone(c.primaryColor.toArgb(), .55f, .24f)
         iconFg = tone(c.primaryColor.toArgb(), .22f, .97f)
-        scrim = tone(c.primaryColor.toArgb(), .45f, .11f) and 0xFFFFFF or (0xB4 shl 24)
-        onWall = if (c.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0) 0xFF15181A.toInt() else Color.WHITE
+        // Bright wallpapers need a denser scrim, or the app page turns to grey mud.
+        scrim = tone(vivid, .45f, .12f).alpha(if (light) .9f else .7f)
+        onWall = if (light) 0xFF15181A.toInt() else Color.WHITE
         return before != accent to onWall
     }
+
+    private fun saturation(color: Int) = FloatArray(3).also { Color.colorToHSV(color, it) }.let { it[1] * it[2] }
 
     /** Keeps the hue, sets brightness, caps saturation. Greys stay grey. */
     private fun tone(color: Int, maxSat: Float, value: Float): Int {
@@ -53,8 +60,11 @@ object Theme {
 
 fun Int.alpha(a: Float) = this and 0xFFFFFF or ((a * 255).toInt() shl 24)
 
-/** A glass panel: faint fill, plus an edge that catches light in the wallpaper's own colors. */
-class Glass(private val radius: Float, private val fill: Float = .14f) : Drawable() {
+/**
+ * A glass panel: faint fill, plus an edge that catches light in the wallpaper's own colors.
+ * With [onWall] it sits straight on the wallpaper, and turns to smoked glass when that is bright.
+ */
+class Glass(private val radius: Float, private val fill: Float = .14f, private val onWall: Boolean = false) : Drawable() {
     private val body = Paint(Paint.ANTI_ALIAS_FLAG)
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.4f * density }
     private val r = RectF()
@@ -62,8 +72,11 @@ class Glass(private val radius: Float, private val fill: Float = .14f) : Drawabl
     override fun onBoundsChange(b: android.graphics.Rect) {
         val i = edge.strokeWidth / 2
         r.set(b.left + i, b.top + i, b.right - i, b.bottom - i)
+        val smoked = onWall && Theme.onWall != Color.WHITE
+        val tint = if (smoked) Theme.scrim or (0xFF shl 24) else Color.WHITE
+        val strength = if (smoked) fill * 1.5f else fill
         body.shader = LinearGradient(0f, r.top, 0f, r.bottom,
-            Color.WHITE.alpha(fill * 1.35f), Color.WHITE.alpha(fill * .7f), Shader.TileMode.CLAMP)
+            tint.alpha(strength * if (smoked) .8f else 1.35f), tint.alpha(strength * if (smoked) 1.2f else .7f), Shader.TileMode.CLAMP)
         val a = Theme.accent; val a2 = Theme.accent2
         edge.shader = if (!Store.edgeLight) null else SweepGradient(r.centerX(), r.centerY(),
             intArrayOf(a2.alpha(.55f), a.alpha(.10f), a.alpha(.65f), Color.WHITE.alpha(.95f), a.alpha(.55f), a2.alpha(.10f), a2.alpha(.55f)),

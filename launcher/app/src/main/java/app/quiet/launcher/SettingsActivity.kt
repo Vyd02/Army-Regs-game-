@@ -70,7 +70,7 @@ class SettingsActivity : Activity() {
             pick("Icon pack", listOf("None") + packs.map { it.second }) { n -> Store.iconPack = if (n == 0) "" else packs[n - 1].first; reloadIcons() }
         }
         toggle("Themed icons", "Colors icons from your wallpaper, where the app supports it", Store::themedIcons, ::reloadIcons)
-        choice("Font", Store::font, listOf("sans-serif", "google-sans", "sans-serif-condensed", "serif", "monospace", "casual"))
+        choice("Font", Store::font, listOf("google-sans", "sans-serif", "sans-serif-condensed", "serif", "monospace", "casual"))
         toggle("Edge light", "A glass edge in your wallpaper's colors", Store::edgeLight)
         toggle("Blur", "Behind the app page, search and folders", Store::blur)
 

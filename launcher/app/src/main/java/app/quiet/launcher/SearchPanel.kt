@@ -28,7 +28,14 @@ class SearchPanel(
     private val a: Activity, private val open: (AppEntry, View) -> Unit, private val hold: (AppEntry, View) -> Unit,
     private val start: (Intent) -> Unit, private val close: () -> Unit,
 ) : LinearLayout(a) {
-    private val results = LinearLayout(a).apply { orientation = VERTICAL; setPadding(16.dp, 16.dp, 16.dp, 16.dp) }
+    private val results = LinearLayout(a).apply { orientation = VERTICAL; gravity = Gravity.BOTTOM; setPadding(16.dp, 16.dp, 16.dp, 4.dp) }
+    // Results sit on top of the search bar, best match closest to the thumb.
+    private val scroll = ScrollView(a).apply {
+        addView(results); isFillViewport = true
+        results.setOnClickListener { close() }
+        results.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> post { fullScroll(View.FOCUS_DOWN) } }
+        isFocusable = false; descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+    }
     private val contacts = LinearLayout(a).apply { orientation = VERTICAL }
     private var best: AppEntry? = null
     private var token = 0
@@ -60,10 +67,7 @@ class SearchPanel(
 
     init {
         orientation = VERTICAL; gravity = Gravity.BOTTOM
-        addView(ScrollView(a).apply {
-            addView(results); isFillViewport = false
-            setOnClickListener { close() }
-        }, LayoutParams(-1, 0, 1f))
+        addView(scroll, LayoutParams(-1, 0, 1f))
         addView(field, LayoutParams(-1, -2).apply { setMargins(16.dp, 8.dp, 16.dp, 12.dp) })
         refresh()
     }
@@ -79,7 +83,9 @@ class SearchPanel(
         results.removeAllViews(); contacts.removeAllViews()
         val found = if (q.isEmpty()) {
             val n = Store.launches()
+            // Without launch counting, offer the dock: useful, and records nothing.
             Apps.visible().filter { (n[it.key] ?: 0) > 0 && it.profile != Profile.PRIVATE }.sortedByDescending { n[it.key] }.take(5)
+                .ifEmpty { Store.layout.on(Item.DOCK).sortedBy { it.x }.mapNotNull { Apps[it.key] }.filter { it.key !in Store.hidden }.take(5) }
         } else Apps.visible().mapNotNull { x -> score(x.label, q)?.let { it to x } }.sortedBy { it.first }.map { it.second }.take(10)
         best = if (q.isEmpty()) null else found.firstOrNull()
 
@@ -87,22 +93,34 @@ class SearchPanel(
             if (found.isNotEmpty()) apps(found)
             return
         }
-        Calc.eval(q)?.let { r ->
-            best = null
-            row(r, "Tap to copy", 28f) {
-                a.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Result", r))
-            }
-        }
-        if (found.isNotEmpty()) apps(found)
+        val sum = Calc.eval(q)
+        if (sum != null) best = null
+        handoff(q)
         results.addView(contacts)
         if (Store.searchContacts && q.length >= 2 && a.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED)
             Apps.io.execute {
                 val c = contacts(q)
                 post { if (mine == token) for ((name, uri) in c) row(name, "Contact", into = contacts) { start(Intent(Intent.ACTION_VIEW, uri)) } }
             }
-        row("Search the web for “$q”", "Opens ${Store.searchEngine} in your browser") { web(q) }
-        row("Find in Play Store", "Opens the Play Store") { start(Intent(Intent.ACTION_VIEW, Uri.parse("market://search?c=apps&q=" + Uri.encode(q)))) }
-        row("Find on map", "Opens your maps app") { start(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(q)))) }
+        if (found.isNotEmpty()) apps(found)
+        if (sum != null) row(sum, "Tap to copy", 28f) {
+            a.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Result", sum))
+        }
+    }
+
+    /** These leave the launcher, so they are labeled as such and never run on their own. */
+    private fun handoff(q: String) {
+        results.addView(a.text("Search in another app", 12.5f, Color.WHITE.alpha(.7f)).apply { setPadding(8.dp, 0, 0, 8.dp) })
+        val line = LinearLayout(a)
+        fun pill(name: String, act: () -> Unit) = line.addView(a.text(name, 14.5f).apply {
+            gravity = Gravity.CENTER; setPadding(6.dp, 13.dp, 6.dp, 13.dp); maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            background = Glass(99.dp.toFloat(), .08f); setOnClickListener { act() }
+        }, LayoutParams(0, -2, 1f).apply { marginEnd = 8.dp })
+        pill(Store.searchEngine) { web(q) }
+        pill("Play Store") { start(Intent(Intent.ACTION_VIEW, Uri.parse("market://search?c=apps&q=" + Uri.encode(q)))) }
+        pill("Maps") { start(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(q)))) }
+        results.addView(line, LayoutParams(-1, -2).apply { bottomMargin = 12.dp })
     }
 
     private fun web(q: String) = start(Intent(Intent.ACTION_VIEW, Uri.parse(ENGINES.getValue(Store.searchEngine) + Uri.encode(q))))

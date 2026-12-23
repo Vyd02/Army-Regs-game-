@@ -18,7 +18,7 @@ class QuietApp : Application() {
     }
 }
 
-enum class Kind { APP, SHORTCUT, FOLDER, WIDGET, STACK, CLOCK }
+enum class Kind { APP, SHORTCUT, FOLDER, WIDGET, STACK, CLOCK, SEARCH }
 
 /** One thing on the home screen. [page] is [DOCK] for the dock. */
 class Item(
@@ -33,7 +33,7 @@ class Item(
     var h: Int = 1,
     val children: MutableList<Item> = mutableListOf(),
 ) {
-    val isWidgetLike get() = kind == Kind.WIDGET || kind == Kind.CLOCK
+    val isWidgetLike get() = kind == Kind.WIDGET || kind == Kind.CLOCK || kind == Kind.SEARCH
     val isIconLike get() = kind == Kind.APP || kind == Kind.SHORTCUT
 
     fun covers(cx: Int, cy: Int) = cx in x until x + w && cy in y until y + h
@@ -217,7 +217,7 @@ object Store {
     var themedIcons by Pref(false)
     var labelsHome by Pref(true)
     var labelsDrawer by Pref(true)
-    var font by Pref("sans-serif")
+    var font by Pref("google-sans") // falls back to the default font if missing
     var edgeLight by Pref(true)
     var blur by Pref(true)
     var immersive by Pref(false)

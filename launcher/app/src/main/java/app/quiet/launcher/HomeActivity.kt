@@ -214,6 +214,7 @@ class HomeActivity : Activity() {
     private fun firstRun() {
         if (Store.firstRunDone || !Apps.loaded) return
         layout.items += Item(Kind.CLOCK, page = 0, x = 0, y = 0, w = cols, h = 2)
+        layout.items += Item(Kind.SEARCH, page = 0, x = 0, y = rows - 1, w = cols, h = 1)
         val pm = packageManager
         listOf(
             Intent(Intent.ACTION_DIAL), Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING),
@@ -238,7 +239,7 @@ class HomeActivity : Activity() {
         pager.removeAllViews()
         for (p in 0 until pages) pager.addView(page(p))
         dock.removeAllViews(); dock.cols = Store.dockColumns
-        dock.background = Glass(28.dp.toFloat(), .12f)
+        dock.background = Glass(28.dp.toFloat(), .12f, true)
         layout.on(Item.DOCK).forEach { dock.put(viewFor(it), it) }
         dots.count = pages
         pager.go(at, false)
@@ -273,6 +274,7 @@ class HomeActivity : Activity() {
     private fun nameOf(i: Item) = when (i.kind) {
         Kind.APP -> Apps[i.key]?.label ?: if (Apps.loaded) "Unavailable" else ""
         Kind.CLOCK -> "Clock"
+        Kind.SEARCH -> "Search bar"
         Kind.WIDGET -> awm.getAppWidgetInfo(i.widgetId)?.loadLabel(packageManager) ?: "Widget"
         else -> i.title
     }
@@ -305,6 +307,7 @@ class HomeActivity : Activity() {
 
     private fun widgetView(i: Item, frame: Item): View {
         if (i.kind == Kind.CLOCK) return ClockTile(this) { tryStart(Intent(AlarmClock.ACTION_SHOW_ALARMS)) }
+        if (i.kind == Kind.SEARCH) return SearchTile(this) { openSearch() }
         val info = awm.getAppWidgetInfo(i.widgetId)
             ?: return text("Widget unavailable", 14f, Theme.onWall).apply { gravity = Gravity.CENTER; background = Glass(20.dp.toFloat()) }
         return host.createView(this, i.widgetId, info).apply {
@@ -544,6 +547,7 @@ class HomeActivity : Activity() {
     private fun homeMenu(x: Float, y: Float) = menu("Home screen", Rect(x.toInt(), y.toInt(), x.toInt(), y.toInt()), listOf(
         Triple(null, "Add widget") { pickWidget() },
         Triple(null, "Add clock") { layout.placeAnywhere(Item(Kind.CLOCK, w = cols, h = 2), pager.page, cols, rows); save() },
+        Triple(null, "Add search bar") { layout.placeAnywhere(Item(Kind.SEARCH, w = cols), pager.page, cols, rows); save() },
         Triple(null, "App page") { openDrawer(false) },
         Triple(null, "Wallpaper") { tryStart(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")); Unit },
         Triple(null, "Launcher settings") { openSettings() },

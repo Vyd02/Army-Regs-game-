@@ -37,7 +37,7 @@ class IconView(c: Context) : View(c) {
     private val pic = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    private val glass = Glass(18.dp.toFloat())
+    private val glass = Glass(18.dp.toFloat(), onWall = true)
     private val iconPx get() = Store.iconSize.dp
 
     init {
@@ -116,6 +116,18 @@ class ClockTile(c: Context, onTap: () -> Unit) : LinearLayout(c) {
         addView(clock(68f, "h:mm", "HH:mm", false))
         addView(clock(17f, "EEEE, MMMM d", "EEEE, d MMMM", true).apply { setPadding(4.dp, 6.dp, 0, 0) })
         setOnClickListener { onTap() }
+    }
+}
+
+/** Built-in search bar. */
+@SuppressLint("ViewConstructor")
+class SearchTile(c: Context, onTap: () -> Unit) : FrameLayout(c) {
+    init {
+        addView(c.text("Search", 16f, Theme.onWall.alpha(.8f)).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(22.dp, 0, 22.dp, 0)
+            background = Glass(99.dp.toFloat(), .14f, true)
+            setOnClickListener { onTap() }
+        }, LayoutParams(-1, 54.dp, Gravity.CENTER).apply { marginStart = 4.dp; marginEnd = 4.dp })
     }
 }
 

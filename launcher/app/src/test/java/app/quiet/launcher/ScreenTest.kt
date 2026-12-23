@@ -50,20 +50,22 @@ class ScreenTest {
             }
             Fake.add(la, s, icon)
         }
-        Apps.reload(); settle()
+        Apps.reload(); settle(); Theme.update(DARK)
     }
 
-    @org.junit.After fun detach() { Apps.onChange = null; Badges.onChange = null }
+    @org.junit.After fun detach() { Theme.update(DARK); Apps.onChange = null; Badges.onChange = null }
 
     private fun settle() = repeat(3) {
         Apps.io.submit {}.get(20, TimeUnit.SECONDS)
         shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
     }
 
+    private val DARK = android.app.WallpaperColors(Color.valueOf(0xFF24524A.toInt()), Color.valueOf(0xFF1D2B4F.toInt()), null, android.app.WallpaperColors.HINT_SUPPORTS_DARK_THEME)
+    private var light = false
     private fun shot(v: View, name: String) {
         val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
         val c = Canvas(b)
-        c.drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, v.width.toFloat(), v.height.toFloat(), 0xFF24524A.toInt(), 0xFF1D2B4F.toInt(), Shader.TileMode.CLAMP) })
+        c.drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, v.width.toFloat(), v.height.toFloat(), if (light) 0xFFF6E9DC.toInt() else 0xFF24524A.toInt(), if (light) 0xFFCFE0EE.toInt() else 0xFF1D2B4F.toInt(), Shader.TileMode.CLAMP) })
         v.draw(c)
         File("build/screens").mkdirs()
         File("build/screens/$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -90,8 +92,8 @@ class ScreenTest {
         fun app(n: String) = Apps.all.first { it.label == n }.key
         val l = Store.layout
         for ((i, n) in listOf("Phone", "Messages", "Chrome", "Gmail", "Camera").withIndex()) l.items += Item(Kind.APP, app(n), page = Item.DOCK, x = i)
-        for ((i, n) in listOf("Maps", "Spotify", "Photos").withIndex()) l.items += Item(Kind.APP, app(n), x = i, y = 6)
-        val f = Item(Kind.FOLDER, title = "Social", x = 3, y = 6)
+        for ((i, n) in listOf("Maps", "Spotify", "Photos").withIndex()) l.items += Item(Kind.APP, app(n), x = i, y = 5)
+        val f = Item(Kind.FOLDER, title = "Social", x = 3, y = 5)
         for (n in listOf("Discord", "Reddit", "Signal")) f.children += Item(Kind.APP, app(n))
         l.items += f
         l.items += Item(Kind.APP, app("Netflix"), page = 1)
@@ -190,6 +192,48 @@ class ScreenTest {
         assertTrue(all(r, TextView::class.java).any { it.text == "Lock with fingerprint" })
         shot(r, "6-menu")
         c.pause().stop().destroy()
+    }
+
+    /** Same bars as the phone: 52dp status bar with camera, 24dp gesture bar, optional keyboard. */
+    private fun bars(v: View, ime: Int = 0) {
+        v.dispatchApplyWindowInsets(android.view.WindowInsets.Builder()
+            .setInsets(android.view.WindowInsets.Type.statusBars(), android.graphics.Insets.of(0, 52.dp, 0, 0))
+            .setInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars(), android.graphics.Insets.of(0, 52.dp, 0, 0))
+            .setInsets(android.view.WindowInsets.Type.navigationBars(), android.graphics.Insets.of(0, 0, 0, 24.dp))
+            .setInsetsIgnoringVisibility(android.view.WindowInsets.Type.navigationBars(), android.graphics.Insets.of(0, 0, 0, 24.dp))
+            .setInsets(android.view.WindowInsets.Type.ime(), android.graphics.Insets.of(0, 0, 0, ime)).build())
+        settle()
+    }
+
+    private fun tour(tag: String) {
+        val c = Robolectric.buildActivity(HomeActivity::class.java); c.setup(); settle()
+        val r = c.get().window.decorView; bars(r)
+        shot(r, "$tag-1-home")
+        val home = android.content.Intent(android.content.Intent.ACTION_MAIN)
+        val call = HomeActivity::class.java.getDeclaredMethod("gesture", String::class.java).apply { isAccessible = true }
+        call.invoke(c.get(), "Swipe up"); settle(); bars(r); shot(r, "$tag-2-apps"); c.newIntent(home); settle()
+        call.invoke(c.get(), "Swipe down"); settle(); bars(r, 300.dp)
+        shot(r, "$tag-3-search")
+        all(r, EditText::class.java).single().setText("ca"); settle(); shot(r, "$tag-4-search"); c.newIntent(home); settle(); bars(r)
+        HomeActivity::class.java.getDeclaredMethod("homeMenu", Float::class.java, Float::class.java).apply { isAccessible = true }
+            .invoke(c.get(), 600f, 1200f); settle(); shot(r, "$tag-5-menu")
+        c.pause().stop().destroy()
+    }
+
+    @Test fun lookDark() { firstRun(); tour("dark") }
+    @Test fun lookLight() {
+        light = true; firstRun()
+        Theme.update(android.app.WallpaperColors(Color.valueOf(0xFFF6E9DC.toInt()), Color.valueOf(0xFFCFE0EE.toInt()), null, android.app.WallpaperColors.HINT_SUPPORTS_DARK_TEXT))
+        tour("light")
+    }
+    @Test fun lookLargeText() { RuntimeEnvironment.setFontScale(1.3f); firstRun(); tour("large") }
+
+    /** Marks first run done and fills the dock, as on a phone where the default apps resolve. */
+    private fun firstRun() {
+        Store.setRename(Apps.all[2].key, "Samsung Health Monitor")
+        val c = Robolectric.buildActivity(HomeActivity::class.java); c.setup(); settle(); c.pause().stop().destroy()
+        for ((i, n) in listOf("Phone", "Messages", "Chrome", "Gmail", "Camera").withIndex())
+            Store.layout.items += Item(Kind.APP, Apps.all.first { it.label == n }.key, page = Item.DOCK, x = i)
     }
 
     @Test fun settingsAndBackup() {
