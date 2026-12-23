@@ -1,6 +1,7 @@
 package app.quiet.launcher
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityOptions
@@ -28,6 +29,7 @@ import android.util.SizeF
 import android.view.DragEvent
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -72,6 +74,8 @@ class HomeActivity : Activity() {
     private lateinit var dock: CellGrid
     private lateinit var dropBar: LinearLayout
     private lateinit var overlays: FrameLayout
+    private lateinit var shade: View
+    private lateinit var leaving: FrameLayout
     private lateinit var host: AppWidgetHost
     private val awm by lazy { AppWidgetManager.getInstance(this) }
     private val wallpaper by lazy { WallpaperManager.getInstance(this) }
@@ -103,6 +107,7 @@ class HomeActivity : Activity() {
         b?.getInt("pendingWidget", 0)?.takeIf { it != 0 }?.let { pendingWidget = it to null }
         window.setDecorFitsSystemWindows(false)
         window.isNavigationBarContrastEnforced = false
+        Theme.palette(this)
         Theme.update(wallpaper.getWallpaperColors(WallpaperManager.FLAG_SYSTEM))
         wallpaper.addOnColorsChangedListener(colorListener, Apps.main)
 
@@ -111,6 +116,9 @@ class HomeActivity : Activity() {
         dots = PageDots(this)
         dock = CellGrid(this, Store.dockColumns, 1)
         overlays = FrameLayout(this)
+        shade = View(this).apply { alpha = 0f }
+        // Closing screens finish their animation here, out of reach of touches.
+        leaving = object : FrameLayout(this) { override fun dispatchTouchEvent(e: MotionEvent) = false }
         dropBar = LinearLayout(this).apply { gravity = Gravity.CENTER; visibility = View.GONE }
         pager.onScroll = { at ->
             dots.at = at
@@ -120,8 +128,19 @@ class HomeActivity : Activity() {
         root.addView(pager, FrameLayout.LayoutParams(-1, -1))
         root.addView(dots, FrameLayout.LayoutParams(-1, 16.dp, Gravity.BOTTOM))
         root.addView(dock, FrameLayout.LayoutParams(-1, 92.dp, Gravity.BOTTOM))
+        root.addView(shade, FrameLayout.LayoutParams(-1, -1))
+        root.addView(leaving, FrameLayout.LayoutParams(-1, -1))
         root.addView(overlays, FrameLayout.LayoutParams(-1, -1))
         root.addView(dropBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        pager.pullBegin = {
+            (Store.gesture("Swipe up") == "App page" && overlays.childCount == 0).also { if (it) openDrawer(false, pulled = true) }
+        }
+        pager.pullMove = ::pull
+        pager.pullEnd = { dist, speed ->
+            drawer?.let { d ->
+                if (dist > root.height * .16f || speed > 900) { arrive(d); stageTo(1f) } else close(d)
+            }
+        }
         root.setOnDragListener { _, e -> onDrag(e) }
         root.setOnApplyWindowInsetsListener { _, i ->
             val s = i.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -179,6 +198,7 @@ class HomeActivity : Activity() {
     private fun applySettings() {
         if (Store.secureWindow) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        shade.setBackgroundColor(Theme.scrim)
         bars()
         applyInsets()
     }
@@ -194,8 +214,8 @@ class HomeActivity : Activity() {
 
     private fun applyInsets() {
         (dock.layoutParams as FrameLayout.LayoutParams).apply {
-            bottomMargin = insets.bottom + 4.dp; leftMargin = 12.dp; rightMargin = 12.dp
-            height = (Store.iconSize + 30).dp
+            bottomMargin = insets.bottom + 4.dp; leftMargin = 14.dp; rightMargin = 14.dp
+            height = (Store.iconSize + 32).dp
         }
         (dots.layoutParams as FrameLayout.LayoutParams).bottomMargin = insets.bottom + (Store.iconSize + 38).dp
         dock.requestLayout(); dots.requestLayout()
@@ -204,7 +224,7 @@ class HomeActivity : Activity() {
         padOverlays()
     }
 
-    private fun padPage(v: View) = v.setPadding(8.dp, insets.top + 8.dp, 8.dp, insets.bottom + (Store.iconSize + 56).dp)
+    private fun padPage(v: View) = v.setPadding(10.dp, insets.top + 12.dp, 10.dp, insets.bottom + (Store.iconSize + 56).dp)
     private fun padOverlays() {
         for (i in 0 until overlays.childCount) overlays.getChildAt(i).let {
             if (it !is Resizer) it.setPadding(0, insets.top, 0, maxOf(insets.bottom, ime))
@@ -239,10 +259,11 @@ class HomeActivity : Activity() {
         pager.removeAllViews()
         for (p in 0 until pages) pager.addView(page(p))
         dock.removeAllViews(); dock.cols = Store.dockColumns
-        dock.background = Glass(28.dp.toFloat(), .12f, true)
+        dock.background = Glass(32.dp.toFloat())
         layout.on(Item.DOCK).forEach { dock.put(viewFor(it), it) }
         dots.count = pages
         pager.go(at, false)
+        shade.setBackgroundColor(Theme.scrim)
         bars()
     }
 
@@ -390,16 +411,50 @@ class HomeActivity : Activity() {
     // endregion
     // region overlays
 
-    private fun show(v: View, scrim: Boolean = true) {
-        if (scrim) v.setBackgroundColor(Theme.scrim)
+    /** 0 is home, 1 is fully behind an open screen. Home sinks back as the shade comes up. */
+    private var stage = 0f
+    private var stageAnim: ValueAnimator? = null
+
+    private fun setStage(p: Float) {
+        stage = p
+        shade.alpha = p
+        val out = (1 - p * 1.8f).coerceAtLeast(0f); val scale = 1 - .08f * p
+        for (v in listOf(pager, dock, dots)) { v.alpha = out; v.scaleX = scale; v.scaleY = scale }
+    }
+
+    private fun stageTo(p: Float) {
+        stageAnim?.cancel()
+        stageAnim = ValueAnimator.ofFloat(stage, p).apply {
+            duration = if (p > stage) 420 else 360; interpolator = Theme.ease
+            addUpdateListener { setStage(it.animatedValue as Float) }
+            start()
+        }
+    }
+
+    private fun arrive(v: View) {
+        v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(Theme.ease).start()
+    }
+
+    /** The app page under a moving finger. */
+    private fun pull(dist: Float) {
+        val d = drawer ?: return
+        val p = (dist / (root.height * .42f)).coerceIn(0f, 1f)
+        stageAnim?.cancel(); setStage(p)
+        d.alpha = (p * 1.5f).coerceAtMost(1f); d.translationY = (1 - p) * root.height * .22f
+    }
+
+    private val full = HashSet<View>()
+
+    private fun show(v: View, scrim: Boolean = true, pulled: Boolean = false) {
         v.isClickable = true
         overlays.addView(v, FrameLayout.LayoutParams(-1, -1))
         padOverlays()
         if (scrim) {
-            v.alpha = 0f; v.animate().alpha(1f).setDuration(160).start()
-            pager.animate().alpha(0f).setDuration(120).start(); dock.animate().alpha(0f).setDuration(120).start()
-            dots.alpha = 0f
+            full += v
+            v.alpha = 0f
+            if (v is Drawer || v is SearchPanel) v.translationY = 72 * density else { v.scaleX = .9f; v.scaleY = .9f }
             blur(true)
+            if (!pulled) { arrive(v); stageTo(1f) }
         }
         bars()
     }
@@ -408,14 +463,18 @@ class HomeActivity : Activity() {
 
     private fun close(v: View) {
         if (v.parent !== overlays) return
+        val wasFull = full.remove(v)
+        v.animate().cancel()
         overlays.removeView(v)
+        if (v !is Resizer) {
+            leaving.addView(v)
+            v.animate().alpha(0f).setDuration(if (wasFull) 200 else 120).setInterpolator(Theme.ease)
+                .translationY(if (v is Drawer || v is SearchPanel) 72 * density else 0f)
+                .withEndAction { leaving.post { leaving.removeView(v) } }.start()
+        }
         if (v === drawer) drawer = null
         if (v === search) { search = null; window.insetsController?.hide(WindowInsets.Type.ime()) }
-        if (overlays.childCount == 0) {
-            pager.animate().alpha(1f).setDuration(160).start(); dock.animate().alpha(1f).setDuration(160).start()
-            dots.alpha = 1f
-            blur(false)
-        }
+        if (wasFull && full.isEmpty()) { stageTo(0f); blur(false) }
         bars()
     }
 
@@ -424,10 +483,10 @@ class HomeActivity : Activity() {
     private fun blur(on: Boolean) {
         val use = on && Store.blur && windowManager.isCrossWindowBlurEnabled
         if (use) window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND) else window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-        window.attributes = window.attributes.apply { blurBehindRadius = if (use) 24.dp else 0 }
+        window.attributes = window.attributes.apply { blurBehindRadius = if (use) 32.dp else 0 }
     }
 
-    private fun openDrawer(hidden: Boolean) {
+    private fun openDrawer(hidden: Boolean, pulled: Boolean = false) {
         val open = { a: AppEntry, v: View -> launch(a, v) }
         val hold = { a: AppEntry, v: View ->
             // Hidden apps get a menu only: dragging one home would reveal it.
@@ -435,8 +494,9 @@ class HomeActivity : Activity() {
             else startDrag(Drag(Item(Kind.APP, a.key), null, a, v, true))
         }
         drawer = Drawer(this, if (hidden) Apps::hidden else Apps::visible, if (hidden) "Hidden apps" else null,
-            open, hold, if (hidden) null else ::privateRow) { drawer?.let(::close) }
-        show(drawer!!)
+            open, hold, if (hidden) null else ::privateRow,
+            if (hidden) null else ({ closeAll(); openSearch() })) { drawer?.let(::close) }
+        show(drawer!!, pulled = pulled)
     }
 
     private fun privateRow(): Pair<String, () -> Unit>? {
@@ -459,10 +519,10 @@ class HomeActivity : Activity() {
     private fun panel(title: String, body: View, onTitle: (() -> Unit)? = null): FrameLayout {
         val outer = FrameLayout(this)
         val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; background = Glass(28.dp.toFloat()); isClickable = true
-            setPadding(16.dp, 16.dp, 16.dp, 16.dp)
-            addView(text(title, 20f, bold = true).apply {
-                setPadding(8.dp, 0, 8.dp, 12.dp)
+            orientation = LinearLayout.VERTICAL; background = fill(Theme.card, 36); elevation = 12 * density; isClickable = true
+            setPadding(14.dp, 22.dp, 14.dp, 16.dp)
+            addView(text(title, 26f).apply {
+                typeface = Theme.weight(500); setPadding(10.dp, 0, 10.dp, 14.dp)
                 onTitle?.let { f -> setOnClickListener { f() } }
             })
             addView(body)
@@ -475,11 +535,11 @@ class HomeActivity : Activity() {
 
     private fun openFolder(f: Item) {
         val g = GridLayout(this).apply { columnCount = 4 }
-        val w = (resources.displayMetrics.widthPixels - 80.dp) / 4
+        val w = (resources.displayMetrics.widthPixels - 76.dp) / 4
         for (c in shown(f)) {
             if (c.kind == Kind.APP && Apps[c.key] == null) continue
             g.addView(IconView(this).apply {
-                icon(iconOf(c), nameOf(c), true, Color.WHITE, Apps[c.key]?.let(Badges::of) ?: 0)
+                icon(iconOf(c), nameOf(c), true, Theme.text, Apps[c.key]?.let(Badges::of) ?: 0)
                 setOnClickListener { activate(c, this) }
                 setOnLongClickListener { startDrag(Drag(c, f, Apps[c.key], this, false)); true }
             }, GridLayout.LayoutParams().apply { width = w; height = (Store.iconSize + 40).dp })
@@ -493,10 +553,10 @@ class HomeActivity : Activity() {
     private fun openStack(s: Item) {
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         for (c in s.children) list.addView(text(nameOf(c), 16f).apply {
-            setPadding(16.dp, 16.dp, 16.dp, 16.dp); background = Glass(16.dp.toFloat(), .08f)
+            setPadding(18.dp, 18.dp, 18.dp, 18.dp); background = ripple(Theme.surface, 20)
             setOnLongClickListener { startDrag(Drag(c, s, null, this, false)); true }
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8.dp })
-        list.addView(text("Hold a widget and drag it out. To add one, drop a widget onto the stack.", 13f, Color.WHITE.alpha(.7f))
+        list.addView(text("Hold a widget and drag it out. To add one, drop a widget onto the stack.", 13f, Theme.dim)
             .apply { setPadding(8.dp, 8.dp, 8.dp, 0) })
         panel("Widget stack", list)
     }
@@ -513,44 +573,58 @@ class HomeActivity : Activity() {
         d.show(); e.requestFocus()
     }
 
-    /** Popup menu next to [at]. Rows are icon, label, action. */
-    private fun menu(title: String, at: Rect, rows: List<Triple<Bitmap?, String, () -> Unit>>) {
+    private class Row(val label: String, val icon: Int = 0, val bmp: Bitmap? = null, val act: () -> Unit)
+
+    /** Popup menu next to [at]. App shortcuts and launcher actions sit on separate cards. */
+    private fun menu(title: String, at: Rect, rows: List<Row>) {
         val outer = FrameLayout(this)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(8.dp, 12.dp, 8.dp, 8.dp); isClickable = true
-            background = android.graphics.drawable.LayerDrawable(arrayOf(
-                android.graphics.drawable.GradientDrawable().apply { setColor(Theme.scrim or (0xFF shl 24)); cornerRadius = 24.dp.toFloat() },
-                Glass(24.dp.toFloat(), .08f)))
-            addView(text(title, 13f, Theme.accent, true).apply { setPadding(16.dp, 0, 16.dp, 6.dp); maxLines = 1 })
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16.dp, 16.dp, 16.dp, 20.dp); clipToPadding = false }
+        val (shortcuts, actions) = rows.partition { it.icon == 0 }
+        for ((n, group) in listOf(shortcuts, actions).filter { it.isNotEmpty() }.withIndex()) {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; isClickable = true; elevation = 10 * density
+                background = fill(Theme.card, 26); clipToOutline = true; setPadding(0, 6.dp, 0, 6.dp)
+                if (n == 0 && title.isNotEmpty()) addView(text(title, 13.5f, Theme.dim).apply {
+                    typeface = Theme.weight(500); setPadding(20.dp, 10.dp, 20.dp, 6.dp); maxLines = 1
+                })
+            }
+            for (r in group) box.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL; setPadding(20.dp, 0, 20.dp, 0); minimumHeight = 48.dp; background = ripple(0, 0)
+                addView(ImageView(context).apply {
+                    if (r.bmp != null) setImageBitmap(r.bmp) else setImageDrawable(glyph(if (r.icon != 0) r.icon else R.drawable.g_apps, Theme.accent))
+                }, LinearLayout.LayoutParams(if (r.bmp != null) 28.dp else 22.dp, if (r.bmp != null) 28.dp else 22.dp).apply { marginEnd = 16.dp })
+                addView(text(r.label, 16f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                setOnClickListener { close(outer); r.act() }
+            })
+            col.addView(box, LinearLayout.LayoutParams(-1, -2).apply { if (n > 0) topMargin = 6.dp })
         }
-        for ((icon, label, act) in rows) box.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 0, 16.dp, 0); minimumHeight = 46.dp
-            if (icon != null) addView(ImageView(context).apply { setImageBitmap(icon) }, LinearLayout.LayoutParams(26.dp, 26.dp).apply { marginEnd = 12.dp })
-            addView(text(label, 15f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
-            setOnClickListener { close(outer); act() }
-        })
-        val sc = ScrollView(this).apply { addView(box); isVerticalScrollBarEnabled = false }
-        outer.addView(sc, FrameLayout.LayoutParams(250.dp, -2))
+        val sc = ScrollView(this).apply { addView(col); isVerticalScrollBarEnabled = false; clipToPadding = false }
+        outer.addView(sc, FrameLayout.LayoutParams(282.dp, -2))
         outer.setOnClickListener { close(outer) }
         show(outer, false)
         outer.visibility = View.INVISIBLE
         outer.post {
-            val maxY = outer.height - outer.paddingBottom - sc.height - 8.dp
-            sc.x = (at.centerX() - sc.width / 2f).coerceIn(12f * density, (outer.width - sc.width - 12.dp).toFloat())
-            val below = at.bottom + 8.dp
-            sc.y = (if (below <= maxY) below else at.top - sc.height - 8.dp).toFloat()
-                .coerceIn((insets.top + 8.dp).toFloat(), maxOf(maxY, insets.top + 8.dp).toFloat())
+            val maxY = outer.height - outer.paddingBottom - sc.height
+            sc.x = (at.centerX() - sc.width / 2f).coerceIn(0f, (outer.width - sc.width).toFloat())
+            val below = at.bottom - 8.dp
+            val under = below <= maxY
+            sc.y = (if (under) below else at.top - sc.height + 12.dp).toFloat()
+                .coerceIn(insets.top.toFloat(), maxOf(maxY, insets.top).toFloat())
+            // Grows out of the thing that was held.
+            sc.pivotX = at.centerX() - sc.x; sc.pivotY = if (under) 0f else sc.height.toFloat()
+            sc.scaleX = .82f; sc.scaleY = .82f; sc.alpha = 0f
+            sc.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(280).setInterpolator(Theme.ease).start()
             outer.visibility = View.VISIBLE
         }
     }
 
-    private fun homeMenu(x: Float, y: Float) = menu("Home screen", Rect(x.toInt(), y.toInt(), x.toInt(), y.toInt()), listOf(
-        Triple(null, "Add widget") { pickWidget() },
-        Triple(null, "Add clock") { layout.placeAnywhere(Item(Kind.CLOCK, w = cols, h = 2), pager.page, cols, rows); save() },
-        Triple(null, "Add search bar") { layout.placeAnywhere(Item(Kind.SEARCH, w = cols), pager.page, cols, rows); save() },
-        Triple(null, "App page") { openDrawer(false) },
-        Triple(null, "Wallpaper") { tryStart(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")); Unit },
-        Triple(null, "Launcher settings") { openSettings() },
+    private fun homeMenu(x: Float, y: Float) = menu("", Rect(x.toInt(), y.toInt(), x.toInt(), y.toInt()), listOf(
+        Row("Add widget", R.drawable.g_widget) { pickWidget() },
+        Row("Add clock", R.drawable.g_clock) { layout.placeAnywhere(Item(Kind.CLOCK, w = cols, h = 2), pager.page, cols, rows); save() },
+        Row("Add search bar", R.drawable.g_search) { layout.placeAnywhere(Item(Kind.SEARCH, w = cols), pager.page, cols, rows); save() },
+        Row("App page", R.drawable.g_apps) { openDrawer(false) },
+        Row("Wallpaper", R.drawable.g_image) { tryStart(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")); Unit },
+        Row("Launcher settings", R.drawable.g_gear) { openSettings() },
     ))
 
     private fun rectOf(v: View) = Rect().also { r ->
@@ -558,25 +632,25 @@ class HomeActivity : Activity() {
     }
 
     private fun appMenu(a: AppEntry, item: Item?, parent: Item?, v: View) {
-        val out = mutableListOf<Triple<Bitmap?, String, () -> Unit>>()
+        val out = mutableListOf<Row>()
         val isHidden = a.key in Store.hidden
         val isLocked = a.key in Store.locked
-        for (s in Apps.shortcuts(a)) out += Triple(shortcutIcon(s), (s.shortLabel ?: s.longLabel ?: "Shortcut").toString()) { startShortcut(s, null) }
-        if (item != null) out += Triple(null, "Remove from home") { remove(item, parent) }
-        else if (!isHidden) out += Triple(null, "Add to home") { layout.placeAnywhere(Item(Kind.APP, a.key), pager.page, cols, rows); save(); toast("Added to home") }
-        out += Triple(null, if (isLocked) "Remove app lock" else "Lock with fingerprint") {
+        for (s in Apps.shortcuts(a)) out += Row((s.shortLabel ?: s.longLabel ?: "Shortcut").toString(), bmp = shortcutIcon(s)) { startShortcut(s, null) }
+        if (item != null) out += Row("Remove from home", R.drawable.g_close) { remove(item, parent) }
+        else if (!isHidden) out += Row("Add to home", R.drawable.g_home) { layout.placeAnywhere(Item(Kind.APP, a.key), pager.page, cols, rows); save(); toast("Added to home") }
+        out += Row(if (isLocked) "Remove app lock" else "Lock with fingerprint", R.drawable.g_lock) {
             if (isLocked) authenticate("Remove lock from ${a.label}") { Store.toggle("locked", a.key) }
             else { Store.toggle("locked", a.key); toast("Locked when opened from Quiet") }
         }
-        out += Triple(null, if (isHidden) "Unhide" else "Hide") {
+        out += Row(if (isHidden) "Unhide" else "Hide", if (isHidden) R.drawable.g_eye else R.drawable.g_eyeoff) {
             Store.toggle("hidden", a.key)
             if (!isHidden) toast("Hidden. Open with: ${Store.GESTURES.keys.firstOrNull { Store.gesture(it) == "Hidden apps" } ?: "Settings"}")
             rebuild(); drawer?.refresh()
         }
-        out += Triple(null, "Rename") { ask("Rename", a.label) { Store.setRename(a.key, it); rebuild(); Apps.reload() } }
-        if (a.profile == Profile.MAIN) out += Triple(null, "Change category") { chooseCategory(a) }
-        out += Triple(null, "App info") { try { Apps.la.startAppDetailsActivity(a.cn, a.user, null, null) } catch (_: Exception) { } }
-        out += Triple(null, "Uninstall") { uninstall(a) }
+        out += Row("Rename", R.drawable.g_pencil) { ask("Rename", a.label) { Store.setRename(a.key, it); rebuild(); Apps.reload() } }
+        if (a.profile == Profile.MAIN) out += Row("Change category", R.drawable.g_tag) { chooseCategory(a) }
+        out += Row("App info", R.drawable.g_info) { try { Apps.la.startAppDetailsActivity(a.cn, a.user, null, null) } catch (_: Exception) { } }
+        out += Row("Uninstall", R.drawable.g_trash) { uninstall(a) }
         menu(a.label, rectOf(v), out)
     }
 
@@ -599,15 +673,15 @@ class HomeActivity : Activity() {
     private fun itemMenu(d: Drag) {
         val i = d.item
         d.app?.let { appMenu(it, i.takeUnless { d.isNew }, d.parent, d.source); return }
-        val out = mutableListOf<Triple<Bitmap?, String, () -> Unit>>()
-        if (i.kind == Kind.FOLDER) out += Triple(null, "Rename folder") { renameFolder(i) }
-        if (i.kind == Kind.STACK) out += Triple(null, "Edit stack") { openStack(i) }
-        if (d.parent == null && (i.isWidgetLike || i.kind == Kind.STACK)) out += Triple(null, "Resize") { resize(i) }
+        val out = mutableListOf<Row>()
+        if (i.kind == Kind.FOLDER) out += Row("Rename folder", R.drawable.g_pencil) { renameFolder(i) }
+        if (i.kind == Kind.STACK) out += Row("Edit stack", R.drawable.g_widget) { openStack(i) }
+        if (d.parent == null && (i.isWidgetLike || i.kind == Kind.STACK)) out += Row("Resize", R.drawable.g_resize) { resize(i) }
         if (i.kind == Kind.WIDGET) awm.getAppWidgetInfo(i.widgetId)?.let { info ->
             if (info.configure != null && info.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE != 0)
-                out += Triple(null, "Widget settings") { configure(i.widgetId, REQ_RECONFIGURE) }
+                out += Row("Widget settings", R.drawable.g_gear) { configure(i.widgetId, REQ_RECONFIGURE) }
         }
-        out += Triple(null, "Remove") { remove(i, d.parent) }
+        out += Row("Remove", R.drawable.g_close) { remove(i, d.parent) }
         menu(nameOf(i).ifEmpty { "Widget stack" }, rectOf(d.source), out)
     }
 
@@ -743,13 +817,15 @@ class HomeActivity : Activity() {
 
     private fun showDropBar(d: Drag) {
         dropBar.removeAllViews()
-        fun add(s: String) = dropBar.addView(text(s, 14f, bold = true).apply {
-            gravity = Gravity.CENTER; setPadding(20.dp, 14.dp, 20.dp, 14.dp); alpha = .7f; tag = s
-            background = android.graphics.drawable.GradientDrawable().apply { setColor(Theme.scrim or (0xE6 shl 24)); cornerRadius = 99.dp.toFloat() }
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(6.dp, 0, 6.dp, 0) })
-        add(if (d.isNew) "Cancel" else "Remove")
-        if (d.app != null) { add("App info"); add("Uninstall") }
+        fun add(s: String, icon: Int) = dropBar.addView(text(s, 15f).apply {
+            typeface = Theme.weight(500); gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 13.dp, 20.dp, 13.dp); alpha = .8f; tag = s
+            setCompoundDrawables(glyph(icon, Theme.accent, 20), null, null, null); compoundDrawablePadding = 8.dp
+            background = fill(Theme.card, 99); elevation = 6 * density
+        }, LinearLayout.LayoutParams(-2, -2).apply { setMargins(5.dp, 0, 5.dp, 0) })
+        add(if (d.isNew) "Cancel" else "Remove", R.drawable.g_close)
+        if (d.app != null) { add("App info", R.drawable.g_info); add("Uninstall", R.drawable.g_trash) }
         dropBar.visibility = View.VISIBLE
+        dropBar.translationY = -40f * density; dropBar.animate().translationY(0f).setDuration(300).setInterpolator(Theme.ease).start()
     }
 
     private fun drop(d: Drag, x: Float, y: Float) {
@@ -792,14 +868,18 @@ class HomeActivity : Activity() {
         lateinit var p: View
         for ((app, widgets) in groups) {
             val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-            list.addView(text("$app  (${widgets.size})", 16f).apply {
-                setPadding(8.dp, 14.dp, 8.dp, 14.dp)
+            list.addView(text(app, 17f).apply {
+                setPadding(10.dp, 12.dp, 10.dp, 12.dp); gravity = Gravity.CENTER_VERTICAL; compoundDrawablePadding = 14.dp
+                val icon = Apps.all.firstOrNull { it.pkg == widgets[0].provider.packageName }?.icon
+                val d = icon?.let { android.graphics.drawable.BitmapDrawable(resources, it) } ?: glyph(R.drawable.g_widget, Theme.dim)
+                d.setBounds(0, 0, 40.dp, 40.dp); setCompoundDrawables(d, null, null, null)
+                background = ripple(0, 20)
                 setOnClickListener {
                     // Previews load only when a group is opened.
                     if (body.childCount == 0) for (w in widgets) {
                         val (cw, ch) = cells(w)
                         body.addView(LinearLayout(context).apply {
-                            orientation = LinearLayout.VERTICAL; background = Glass(18.dp.toFloat(), .08f); setPadding(14.dp, 14.dp, 14.dp, 14.dp)
+                            orientation = LinearLayout.VERTICAL; background = ripple(Theme.surface, 24); setPadding(16.dp, 16.dp, 16.dp, 14.dp)
                             val img = runCatching { w.loadPreviewImage(context, 0) ?: w.loadIcon(context, 0) }.getOrNull()
                             if (img != null) addView(ImageView(context).apply { setImageDrawable(img); adjustViewBounds = true; maxHeight = 130.dp }, LinearLayout.LayoutParams(-1, -2))
                             addView(text("${w.loadLabel(pm)}   $cw × $ch", 14f).apply { gravity = Gravity.CENTER; setPadding(0, 8.dp, 0, 0) })

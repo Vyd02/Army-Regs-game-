@@ -10,78 +10,85 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.SweepGradient
 import android.graphics.Typeface
+import android.content.res.ColorStateList
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.view.animation.PathInterpolator
 
 val density get() = android.content.res.Resources.getSystem().displayMetrics.density
 val Int.dp get() = (this * density).toInt()
 
-/** Colors taken from the wallpaper through the system palette API. The image itself is never read. */
+/** Material You colors, straight from the phone's own palette, so Quiet matches the rest of the system. */
 object Theme {
-    var accent = 0xFF9FE0C8.toInt(); private set
-    var accent2 = 0xFF7FB4E8.toInt(); private set
+    var accent = 0xFFA8C8FF.toInt(); private set
+    var accent2 = 0xFFD6BEE4.toInt(); private set
+    var onAccent = 0xFF0A305F.toInt(); private set
+    /** Quiet emphasis: selected rows, icon circles. */
+    var container = 0xFF3E4759.toInt(); private set
+    var onContainer = 0xFFDAE2F9.toInt(); private set
+    var surface = 0xFF1A1B1F.toInt(); private set
+    var card = 0xFF26282E.toInt(); private set
+    /** Controls that sit on the see-through shade. */
+    var raised = 0xFF35373E.toInt(); private set
+    var text = 0xFFF1F0F4.toInt(); private set
+    var dim = 0xFFC4C6CF.toInt(); private set
     var onWall = Color.WHITE; private set
-    var iconBg = 0xFF1E2B27.toInt(); private set
-    var iconFg = 0xFFCDEFE2.toInt(); private set
-    /** Tinted scrim behind the app page, search and folders. */
-    var scrim = 0xB0101416.toInt(); private set
-    val face: Typeface get() = Typeface.create(Store.font, Typeface.NORMAL)
-    val faceBold: Typeface get() = Typeface.create(Typeface.create(Store.font, Typeface.NORMAL), 600, false)
+    val iconBg get() = container
+    val iconFg get() = onContainer
+    /** Behind the app page, search and folders. Denser over a bright wallpaper. */
+    val scrim get() = surface.alpha(if (onWall == Color.WHITE) .80f else .95f)
+    val face: Typeface get() = weight(400)
+    val faceBold: Typeface get() = weight(600)
+    fun weight(w: Int): Typeface = Typeface.create(Typeface.create(Store.font, Typeface.NORMAL), w, false)
 
-    /** Returns true if anything changed. */
-    fun update(c: WallpaperColors?): Boolean {
-        if (c == null) return false
-        val before = accent to onWall
-        // The most colorful of the wallpaper's main colors, so a beige sky doesn't wash everything out.
-        val all = listOfNotNull(c.primaryColor, c.secondaryColor, c.tertiaryColor).map { it.toArgb() }
-        val vivid = all.maxBy(::saturation)
-        val light = c.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0
-        accent = tone(vivid, .45f, 1f)
-        accent2 = tone(all.firstOrNull { it != vivid } ?: vivid, .5f, .95f)
-        iconBg = tone(c.primaryColor.toArgb(), .55f, .24f)
-        iconFg = tone(c.primaryColor.toArgb(), .22f, .97f)
-        // Bright wallpapers need a denser scrim, or the app page turns to grey mud.
-        scrim = tone(vivid, .45f, .12f).alpha(if (light) .9f else .7f)
-        onWall = if (light) 0xFF15181A.toInt() else Color.WHITE
-        return before != accent to onWall
+    /** M3 "emphasized" easing: quick start, long soft landing. */
+    val ease = PathInterpolator(.05f, .7f, .1f, 1f)
+
+    fun palette(c: Context) {
+        accent = c.getColor(android.R.color.system_accent1_200)
+        accent2 = c.getColor(android.R.color.system_accent3_200)
+        onAccent = c.getColor(android.R.color.system_accent1_800)
+        container = c.getColor(android.R.color.system_accent2_700)
+        onContainer = c.getColor(android.R.color.system_accent2_100)
+        surface = c.getColor(android.R.color.system_neutral1_900)
+        card = mix(surface, c.getColor(android.R.color.system_neutral1_800), .95f)
+        raised = mix(c.getColor(android.R.color.system_neutral1_800), c.getColor(android.R.color.system_neutral1_700), .45f)
+        text = c.getColor(android.R.color.system_neutral1_50)
+        dim = c.getColor(android.R.color.system_neutral2_200)
     }
 
-    private fun saturation(color: Int) = FloatArray(3).also { Color.colorToHSV(color, it) }.let { it[1] * it[2] }
+    private fun mix(a: Int, b: Int, t: Float) = android.animation.ArgbEvaluator().evaluate(t, a, b) as Int
 
-    /** Keeps the hue, sets brightness, caps saturation. Greys stay grey. */
-    private fun tone(color: Int, maxSat: Float, value: Float): Int {
-        val h = FloatArray(3)
-        Color.colorToHSV(color, h)
-        h[1] = h[1].coerceAtMost(maxSat); h[2] = value
-        return Color.HSVToColor(h)
+    /** Dark or light text on the wallpaper. Returns true if that changed. */
+    fun update(c: WallpaperColors?): Boolean {
+        if (c == null) return false
+        val before = onWall
+        onWall = if (c.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0) 0xFF15181A.toInt() else Color.WHITE
+        return before != onWall
     }
 }
 
 fun Int.alpha(a: Float) = this and 0xFFFFFF or ((a * 255).toInt() shl 24)
 
-/**
- * A glass panel: faint fill, plus an edge that catches light in the wallpaper's own colors.
- * With [onWall] it sits straight on the wallpaper, and turns to smoked glass when that is bright.
- */
-class Glass(private val radius: Float, private val fill: Float = .14f, private val onWall: Boolean = false) : Drawable() {
+/** Glass that sits on the wallpaper: a soft fill and one fine edge that catches light from the top. */
+class Glass(private val radius: Float, private val fill: Float = .16f) : Drawable() {
     private val body = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.4f * density }
+    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = density }
     private val r = RectF()
 
     override fun onBoundsChange(b: android.graphics.Rect) {
         val i = edge.strokeWidth / 2
         r.set(b.left + i, b.top + i, b.right - i, b.bottom - i)
-        val smoked = onWall && Theme.onWall != Color.WHITE
-        val tint = if (smoked) Theme.scrim or (0xFF shl 24) else Color.WHITE
-        val strength = if (smoked) fill * 1.5f else fill
+        val bright = Theme.onWall != Color.WHITE
+        val f = if (bright) fill * 3.2f else fill
         body.shader = LinearGradient(0f, r.top, 0f, r.bottom,
-            tint.alpha(strength * if (smoked) .8f else 1.35f), tint.alpha(strength * if (smoked) 1.2f else .7f), Shader.TileMode.CLAMP)
-        val a = Theme.accent; val a2 = Theme.accent2
-        edge.shader = if (!Store.edgeLight) null else SweepGradient(r.centerX(), r.centerY(),
-            intArrayOf(a2.alpha(.55f), a.alpha(.10f), a.alpha(.65f), Color.WHITE.alpha(.95f), a.alpha(.55f), a2.alpha(.10f), a2.alpha(.55f)),
-            floatArrayOf(0f, .2f, .45f, .62f, .78f, .92f, 1f))
-        if (!Store.edgeLight) edge.color = Color.WHITE.alpha(.14f)
+            Color.WHITE.alpha((f * 1.2f).coerceAtMost(.9f)), Color.WHITE.alpha((f * .85f).coerceAtMost(.9f)), Shader.TileMode.CLAMP)
+        edge.shader = if (!Store.edgeLight) null else LinearGradient(r.left, r.top, r.left + r.width() * .35f, r.bottom,
+            intArrayOf(Color.WHITE.alpha(if (bright) .95f else .55f), Theme.accent.alpha(.14f), Theme.accent2.alpha(.34f)),
+            floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
+        if (!Store.edgeLight) edge.color = Color.TRANSPARENT
     }
 
     override fun draw(c: Canvas) {
@@ -95,9 +102,22 @@ class Glass(private val radius: Float, private val fill: Float = .14f, private v
     @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
-/** Shared text helper for overlays. */
-fun Context.text(s: CharSequence, sp: Float = 15f, color: Int = Color.WHITE, bold: Boolean = false) =
+fun fill(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius.dp.toFloat() }
+
+/** A filled shape with a touch ripple. Corners: top and bottom radius in dp. */
+fun ripple(color: Int, top: Int, bottom: Int = top): Drawable {
+    fun shape(c: Int) = GradientDrawable().apply {
+        setColor(c); val t = top.dp.toFloat(); val b = bottom.dp.toFloat(); cornerRadii = floatArrayOf(t, t, t, t, b, b, b, b)
+    }
+    return RippleDrawable(ColorStateList.valueOf(Theme.text.alpha(.14f)), shape(color), shape(Color.WHITE))
+}
+
+fun Context.glyph(id: Int, color: Int, size: Int = 24): Drawable = getDrawable(id)!!.mutate().apply { setTint(color); setBounds(0, 0, size.dp, size.dp) }
+
+/** Shared text helper. */
+fun Context.text(s: CharSequence, sp: Float = 15f, color: Int = Theme.text, bold: Boolean = false) =
     android.widget.TextView(this).apply {
         text = s; textSize = sp; setTextColor(color)
         typeface = if (bold) Theme.faceBold else Theme.face
+        if (sp >= 24f) letterSpacing = -.01f
     }

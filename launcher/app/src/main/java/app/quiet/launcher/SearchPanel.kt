@@ -7,7 +7,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.net.Uri
 import android.provider.ContactsContract
 import android.text.Editable
@@ -42,8 +41,9 @@ class SearchPanel(
 
     private val field = EditText(a).apply {
         hint = "Search apps${if (Store.searchContacts) ", contacts" else ""} or calculate"
-        setHintTextColor(Color.WHITE.alpha(.6f)); setTextColor(Color.WHITE); textSize = 17f; typeface = Theme.face
-        background = Glass(28.dp.toFloat()); setPadding(22.dp, 15.dp, 22.dp, 15.dp); isSingleLine = true
+        setHintTextColor(Theme.dim); setTextColor(Theme.text); textSize = 18f; typeface = Theme.face
+        background = fill(Theme.raised, 99); setPadding(20.dp, 17.dp, 20.dp, 17.dp)
+        setCompoundDrawables(a.glyph(R.drawable.g_search, Theme.accent, 22), null, null, null); compoundDrawablePadding = 14.dp; isSingleLine = true
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         // Ask the keyboard not to learn from launcher searches.
         imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
@@ -110,17 +110,18 @@ class SearchPanel(
 
     /** These leave the launcher, so they are labeled as such and never run on their own. */
     private fun handoff(q: String) {
-        results.addView(a.text("Search in another app", 12.5f, Color.WHITE.alpha(.7f)).apply { setPadding(8.dp, 0, 0, 8.dp) })
+        results.addView(a.text("Search in another app", 14f, Theme.dim).apply { typeface = Theme.weight(500); setPadding(8.dp, 0, 0, 10.dp) })
         val line = LinearLayout(a)
-        fun pill(name: String, act: () -> Unit) = line.addView(a.text(name, 14.5f).apply {
-            gravity = Gravity.CENTER; setPadding(6.dp, 13.dp, 6.dp, 13.dp); maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            background = Glass(99.dp.toFloat(), .08f); setOnClickListener { act() }
-        }, LayoutParams(0, -2, 1f).apply { marginEnd = 8.dp })
-        pill(Store.searchEngine) { web(q) }
-        pill("Play Store") { start(Intent(Intent.ACTION_VIEW, Uri.parse("market://search?c=apps&q=" + Uri.encode(q)))) }
-        pill("Maps") { start(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(q)))) }
-        results.addView(line, LayoutParams(-1, -2).apply { bottomMargin = 12.dp })
+        fun pill(name: String, icon: Int, act: () -> Unit) = line.addView(LinearLayout(a).apply {
+            orientation = VERTICAL; gravity = Gravity.CENTER; setPadding(4.dp, 14.dp, 4.dp, 12.dp)
+            background = ripple(Theme.raised, 24); setOnClickListener { act() }
+            addView(android.widget.ImageView(a).apply { setImageDrawable(a.glyph(icon, Theme.accent)) }, LayoutParams(24.dp, 24.dp))
+            addView(a.text(name, 14f).apply { typeface = Theme.weight(500); gravity = Gravity.CENTER; setPadding(0, 6.dp, 0, 0); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        }, LayoutParams(0, -2, 1f).apply { if (line.childCount > 0) marginStart = 8.dp })
+        pill(Store.searchEngine, R.drawable.g_globe) { web(q) }
+        pill("Play Store", R.drawable.g_store) { start(Intent(Intent.ACTION_VIEW, Uri.parse("market://search?c=apps&q=" + Uri.encode(q)))) }
+        pill("Maps", R.drawable.g_pin) { start(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(q)))) }
+        results.addView(line, LayoutParams(-1, -2).apply { bottomMargin = 18.dp })
     }
 
     private fun web(q: String) = start(Intent(Intent.ACTION_VIEW, Uri.parse(ENGINES.getValue(Store.searchEngine) + Uri.encode(q))))
@@ -129,7 +130,7 @@ class SearchPanel(
         val g = GridLayout(a).apply { columnCount = 5 }
         val w = (resources.displayMetrics.widthPixels - 32.dp) / 5
         for (x in list) g.addView(IconView(a).apply {
-            icon(x.icon, x.label, true, Color.WHITE, Badges.of(x))
+            icon(x.icon, x.label, true, Theme.text, Badges.of(x))
             setOnClickListener { open(x, this) }
             setOnLongClickListener { hold(x, this); true }
         }, GridLayout.LayoutParams().apply { width = w; height = (Store.iconSize + 40).dp })
@@ -138,9 +139,9 @@ class SearchPanel(
 
     private fun row(title: String, sub: String, size: Float = 16f, into: LinearLayout = results, act: () -> Unit) {
         into.addView(LinearLayout(a).apply {
-            orientation = VERTICAL; background = Glass(18.dp.toFloat(), .08f); setPadding(18.dp, 11.dp, 18.dp, 11.dp)
+            orientation = VERTICAL; background = ripple(Theme.raised, 24); setPadding(20.dp, 13.dp, 20.dp, 13.dp)
             addView(a.text(title, size).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
-            addView(a.text(sub, 12.5f, Color.WHITE.alpha(.65f)))
+            addView(a.text(sub, 13.5f, Theme.dim))
             setOnClickListener { act() }
         }, LayoutParams(-1, -2).apply { topMargin = 8.dp })
     }

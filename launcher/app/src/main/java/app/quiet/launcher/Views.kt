@@ -2,7 +2,12 @@ package app.quiet.launcher
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.AlarmManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -19,7 +24,6 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextClock
@@ -37,7 +41,7 @@ class IconView(c: Context) : View(c) {
     private val pic = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    private val glass = Glass(18.dp.toFloat(), onWall = true)
+    private val glass = Glass(19.dp.toFloat(), .2f)
     private val iconPx get() = Store.iconSize.dp
 
     init {
@@ -52,8 +56,8 @@ class IconView(c: Context) : View(c) {
 
     private fun bind(b: Bitmap?, m: List<Bitmap>, f: Boolean, text: String, showLabel: Boolean, color: Int, count: Int) {
         bmp = b; minis = m; folder = f; label = text; shown = showLabel; badge = count
-        tp.color = color; tp.typeface = Theme.face; tp.textSize = 12 * resources.displayMetrics.scaledDensity
-        if (color == Color.WHITE) tp.setShadowLayer(6f, 0f, 1f, 0x99000000.toInt()) else tp.clearShadowLayer()
+        tp.color = color; tp.typeface = Theme.weight(500); tp.textSize = 12 * resources.displayMetrics.scaledDensity
+        if (color == Color.WHITE) tp.setShadowLayer(8f, 0f, 1.5f, 0x66000000) else tp.clearShadowLayer()
         contentDescription = when {
             count > 0 -> "$text, $count notifications"
             f -> "$text, folder"
@@ -67,12 +71,14 @@ class IconView(c: Context) : View(c) {
 
     override fun setPressed(p: Boolean) {
         super.setPressed(p)
-        animate().scaleX(if (p) .92f else 1f).scaleY(if (p) .92f else 1f).setDuration(90).start()
+        animate().scaleX(if (p) .92f else 1f).scaleY(if (p) .92f else 1f).setDuration(if (p) 90 else 260).setInterpolator(Theme.ease).start()
     }
+
+    private fun room(x: Float, y: Float, s: Float) = (s * Icons.MARGIN).let { RectF(x - it, y - it, x + s + it, y + s + it) }
 
     override fun onDraw(c: Canvas) {
         val s = iconPx.coerceAtMost(minOf(width, height)).toFloat()
-        val textH = if (shown) tp.textSize * 1.6f else 0f
+        val textH = if (shown) tp.textSize * 1.9f else 0f
         val left = (width - s) / 2
         val top = ((height - s - textH) / 2).coerceAtLeast(0f)
         if (folder) {
@@ -81,9 +87,9 @@ class IconView(c: Context) : View(c) {
             val m = s * .34f; val gap = s * .08f; val o = (s - 2 * m - gap) / 2
             minis.forEachIndexed { i, b ->
                 val x = left + o + (i % 2) * (m + gap); val y = top + o + (i / 2) * (m + gap)
-                c.drawBitmap(b, null, RectF(x, y, x + m, y + m), pic)
+                c.drawBitmap(b, null, room(x, y, m), pic)
             }
-        } else bmp?.let { c.drawBitmap(it, null, RectF(left, top, left + s, top + s), pic) }
+        } else bmp?.let { c.drawBitmap(it, null, room(left, top, s), pic) }
 
         if (badge > 0) {
             val number = Store.badgeNumbers
@@ -91,31 +97,68 @@ class IconView(c: Context) : View(c) {
             dot.color = Theme.accent
             c.drawCircle(left + s - r * .6f, top + r * .6f, r, dot)
             if (number) {
-                dot.color = 0xFF101416.toInt(); dot.textAlign = Paint.Align.CENTER; dot.textSize = 11.dp.toFloat()
+                dot.color = Theme.onAccent; dot.textAlign = Paint.Align.CENTER; dot.textSize = 11.dp.toFloat()
                 c.drawText(if (badge > 99) "99" else "$badge", left + s - r * .6f, top + r * .6f + 4.dp, dot)
             }
         }
         if (shown) {
             val t = TextUtils.ellipsize(label, tp, width - 6.dp.toFloat(), TextUtils.TruncateAt.END)
-            c.drawText(t, 0, t.length, width / 2f, top + s + tp.textSize * 1.35f, tp)
+            c.drawText(t, 0, t.length, width / 2f, top + s + tp.textSize * 1.55f, tp)
         }
     }
 }
 
-/** Built-in clock tile, so the default home needs no other app's widget. */
+/** Built-in clock: date, time, then next alarm and battery. Needs no permission. */
 @SuppressLint("ViewConstructor")
 class ClockTile(c: Context, onTap: () -> Unit) : LinearLayout(c) {
+    private val alarm = chip(R.drawable.g_alarm)
+    private val battery = chip(R.drawable.g_battery)
+    private val watch = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) = status(i) }
+
     init {
         orientation = VERTICAL; gravity = Gravity.CENTER_VERTICAL
-        setPadding(12.dp, 0, 12.dp, 0)
-        fun clock(size: Float, h12: String, h24: String, bold: Boolean) = TextClock(c).apply {
-            format12Hour = h12; format24Hour = h24; textSize = size; setTextColor(Theme.onWall)
-            typeface = if (bold) Theme.faceBold else Theme.face; includeFontPadding = false
-            fontFeatureSettings = "tnum"
+        setPadding(14.dp, 0, 14.dp, 0)
+        fun clock(size: Float, h12: String, h24: String, w: Int) = TextClock(c).apply {
+            format12Hour = h12; format24Hour = h24; setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, size); setTextColor(Theme.onWall)
+            typeface = Theme.weight(w); includeFontPadding = false
+            if (Theme.onWall == Color.WHITE) setShadowLayer(18f, 0f, 2f, 0x40000000)
         }
-        addView(clock(68f, "h:mm", "HH:mm", false))
-        addView(clock(17f, "EEEE, MMMM d", "EEEE, d MMMM", true).apply { setPadding(4.dp, 6.dp, 0, 0) })
+        addView(clock(20f, "EEEE, MMMM d", "EEEE, d MMMM", 500).apply { setPadding(4.dp, 0, 0, 0) })
+        addView(clock(104f, "h:mm", "HH:mm", 400).apply { letterSpacing = -.045f; setPadding(0, 2.dp, 0, 6.dp) })
+        addView(LinearLayout(c).apply { setPadding(4.dp, 0, 0, 0); addView(alarm); addView(battery) })
         setOnClickListener { onTap() }
+    }
+
+    private fun chip(icon: Int) = context.text("", 15f, Theme.onWall).apply {
+        typeface = Theme.weight(500); gravity = Gravity.CENTER_VERTICAL; visibility = GONE
+        setCompoundDrawables(context.glyph(icon, Theme.onWall, 18), null, null, null); compoundDrawablePadding = 5.dp
+        setPadding(0, 0, 16.dp, 0)
+    }
+
+    private fun status(i: Intent?) {
+        if (i?.action == Intent.ACTION_BATTERY_CHANGED) {
+            val max = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) * 100 / max
+            battery.visibility = if (level >= 0) VISIBLE else GONE
+            battery.text = if (i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0) "$level%, charging" else "$level%"
+        }
+        val next = context.getSystemService(AlarmManager::class.java).nextAlarmClock?.triggerTime
+        // Only an alarm in the next day is worth a glance.
+        val soon = next != null && next - System.currentTimeMillis() < 24 * 3600_000L
+        alarm.visibility = if (soon) VISIBLE else GONE
+        if (soon) alarm.text = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(next!!))
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        status(context.registerReceiver(watch, IntentFilter(Intent.ACTION_BATTERY_CHANGED).apply {
+            addAction(AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED)
+        }, Context.RECEIVER_NOT_EXPORTED))
+    }
+
+    override fun onDetachedFromWindow() {
+        try { context.unregisterReceiver(watch) } catch (_: IllegalArgumentException) { }
+        super.onDetachedFromWindow()
     }
 }
 
@@ -123,11 +166,12 @@ class ClockTile(c: Context, onTap: () -> Unit) : LinearLayout(c) {
 @SuppressLint("ViewConstructor")
 class SearchTile(c: Context, onTap: () -> Unit) : FrameLayout(c) {
     init {
-        addView(c.text("Search", 16f, Theme.onWall.alpha(.8f)).apply {
-            gravity = Gravity.CENTER_VERTICAL; setPadding(22.dp, 0, 22.dp, 0)
-            background = Glass(99.dp.toFloat(), .14f, true)
+        addView(c.text("Search", 17f, Theme.onWall.alpha(.85f)).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(20.dp, 0, 20.dp, 0)
+            setCompoundDrawables(c.glyph(R.drawable.g_search, Theme.onWall, 22), null, null, null); compoundDrawablePadding = 14.dp
+            background = Glass(99.dp.toFloat())
             setOnClickListener { onTap() }
-        }, LayoutParams(-1, 54.dp, Gravity.CENTER).apply { marginStart = 4.dp; marginEnd = 4.dp })
+        }, LayoutParams(-1, 58.dp, Gravity.CENTER).apply { marginStart = 4.dp; marginEnd = 4.dp })
     }
 }
 
@@ -218,7 +262,7 @@ class CellGrid(c: Context, var cols: Int, var rows: Int) : ViewGroup(c) {
     val cw get() = (width - paddingLeft - paddingRight).coerceAtLeast(1) / cols.toFloat()
     val ch get() = (height - paddingTop - paddingBottom).coerceAtLeast(1) / rows.toFloat()
     private var ghost: IntArray? = null
-    private val ghostGlass = Glass(20.dp.toFloat(), .2f)
+    private val ghostGlass = Glass(24.dp.toFloat(), .2f)
 
     init { setWillNotDraw(false); clipChildren = false; clipToPadding = false }
 
@@ -261,6 +305,12 @@ class CellGrid(c: Context, var cols: Int, var rows: Int) : ViewGroup(c) {
 class Pager(c: Context, private val onGesture: (String) -> Unit, private val onEmptyLong: (Float, Float) -> Unit) : ViewGroup(c) {
     var page = 0; private set
     var onScroll: ((Float) -> Unit)? = null
+    /** Upward pull that follows the finger: begin returns false to fall back to a plain gesture. */
+    var pullBegin: (() -> Boolean)? = null
+    var pullMove: ((Float) -> Unit)? = null
+    var pullEnd: ((Float, Float) -> Unit)? = null
+    private var pulling = false
+    private var canPull = false
     private val slop = ViewConfiguration.get(c).scaledTouchSlop
     private var dx = 0f; private var dy = 0f; private var startScroll = 0
     private var mode = 0 // 0 undecided, 1 paging, 2 vertical, 3 done
@@ -290,7 +340,7 @@ class Pager(c: Context, private val onGesture: (String) -> Unit, private val onE
         val target = page * width
         if (!animate || width == 0) { scrollX = target; report(); return }
         anim = ValueAnimator.ofInt(scrollX, target).apply {
-            duration = 280; interpolator = DecelerateInterpolator(1.8f)
+            duration = 420; interpolator = Theme.ease
             addUpdateListener { scrollX = it.animatedValue as Int; report() }
             start()
         }
@@ -320,7 +370,7 @@ class Pager(c: Context, private val onGesture: (String) -> Unit, private val onE
             MotionEvent.ACTION_MOVE -> if (mode == 0) {
                 val mx = e.x - dx; val my = e.y - dy
                 if (abs(mx) > slop && abs(mx) > abs(my) && fingers == 1) { mode = 1; startScroll = scrollX; dx = e.x }
-                else if (abs(my) > slop && abs(my) > abs(mx)) mode = 2
+                else if (abs(my) > slop && abs(my) > abs(mx)) { mode = 2; canPull = true }
             }
         }
         // Velocity in screen space: our own scrolling must not feed back into it.
@@ -359,10 +409,14 @@ class Pager(c: Context, private val onGesture: (String) -> Unit, private val onE
                 var s = startScroll - (e.x - dx)
                 if (s < 0) s *= .3f else if (s > max) s = max + (s - max) * .3f
                 scrollX = s.toInt(); report()
+            } else if (mode == 2) {
+                if (canPull) { canPull = false; if (fingers == 1 && e.y < dy) pulling = pullBegin?.invoke() == true }
+                if (pulling) pullMove?.invoke(dy - e.y)
             }
             MotionEvent.ACTION_UP -> {
                 vt?.computeCurrentVelocity(1000)
-                if (mode == 1) settle(vt?.xVelocity ?: 0f)
+                if (pulling) { pulling = false; pullEnd?.invoke(dy - e.y, -(vt?.yVelocity ?: 0f)); settle(0f) }
+                else if (mode == 1) settle(vt?.xVelocity ?: 0f)
                 else {
                     if (mode == 2 && abs(e.y - dy) > 48.dp)
                         onGesture((if (fingers > 1) "Two-finger swipe " else "Swipe ") + if (e.y < dy) "up" else "down")
@@ -370,7 +424,7 @@ class Pager(c: Context, private val onGesture: (String) -> Unit, private val onE
                 }
                 mode = 0
             }
-            MotionEvent.ACTION_CANCEL -> { settle(0f); mode = 0 }
+            MotionEvent.ACTION_CANCEL -> { if (pulling) { pulling = false; pullEnd?.invoke(0f, 0f) }; settle(0f); mode = 0 }
         }
         return true
     }
@@ -395,13 +449,30 @@ class PageDots(c: Context) : View(c) {
     var at = 0f; set(v) { field = v; invalidate() }
     override fun onDraw(c: Canvas) {
         if (count < 2) return
-        val gap = 14.dp
-        var x = width / 2f - (count - 1) * gap / 2f
+        // The current page is a short bar that slides and stretches between dots.
+        val gap = 14 * density; val r = 3 * density
+        var x = (width - (count - 1) * gap) / 2f
         for (i in 0 until count) {
             val near = (1 - abs(at - i)).coerceIn(0f, 1f)
-            p.color = Theme.onWall.alpha(.35f + .6f * near)
-            c.drawCircle(x, height / 2f, (2.4f + 1.4f * near) * density, p); x += gap
+            p.color = Theme.onWall.alpha(.38f + .57f * near)
+            c.drawRoundRect(x - r - 4 * density * near, height / 2f - r, x + r + 4 * density * near, height / 2f + r, r, r, p); x += gap
         }
+    }
+}
+
+/** Material 3 switch. */
+@SuppressLint("ViewConstructor")
+class Toggle(c: Context, private val on: Boolean) : View(c) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(52.dp, 32.dp)
+    override fun onDraw(c: Canvas) {
+        val h = height.toFloat(); val w = width.toFloat(); val line = 2 * density
+        p.style = if (on) Paint.Style.FILL else Paint.Style.STROKE
+        p.strokeWidth = line; p.color = if (on) Theme.accent else Theme.dim.alpha(.6f)
+        val i = if (on) 0f else line / 2
+        c.drawRoundRect(i, i, w - i, h - i, h / 2, h / 2, p)
+        p.style = Paint.Style.FILL; p.color = if (on) Theme.onAccent else Theme.dim
+        c.drawCircle(if (on) w - h / 2 else h / 2, h / 2, (if (on) 12 else 8) * density, p)
     }
 }
 

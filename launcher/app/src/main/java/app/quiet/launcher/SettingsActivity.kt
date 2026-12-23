@@ -8,7 +8,6 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -17,22 +16,35 @@ import android.view.View
 import android.view.WindowInsets
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import kotlin.reflect.KMutableProperty0
 
 @Suppress("DEPRECATION") // startActivityForResult keeps this app free of any library
 class SettingsActivity : Activity() {
+    private companion object {
+        val PAGES = listOf(
+            Triple("Home screen", R.drawable.g_home, "Grid, dock, status bar"),
+            Triple("Look", R.drawable.g_palette, "Icons, font, glass and blur"),
+            Triple("App page", R.drawable.g_apps, "Columns, categories, sorting"),
+            Triple("Gestures", R.drawable.g_gesture, "Swipes, taps and pinch"),
+            Triple("Privacy", R.drawable.g_shield, "Hidden apps, screenshots, search, badges"),
+            Triple("Backup", R.drawable.g_archive, "Save or restore your setup"),
+        )
+    }
+
     private lateinit var list: LinearLayout
     private lateinit var scroll: ScrollView
-    private val fg = 0xFFE9EFEC.toInt()
-    private val dim = 0xFF9DAAA5.toInt()
+    private var page: String? = null
+    private var group: LinearLayout? = null
+    private val onBack = android.window.OnBackInvokedCallback { open(null) }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        Theme.palette(this)
+        page = b?.getString("page")
         window.setDecorFitsSystemWindows(false)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        scroll = ScrollView(this).apply { addView(list); setBackgroundColor(0xFF101416.toInt()); clipToPadding = false }
+        scroll = ScrollView(this).apply { addView(list); setBackgroundColor(Theme.surface); clipToPadding = false; isVerticalScrollBarEnabled = false }
         scroll.setOnApplyWindowInsetsListener { v, i ->
             val s = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             v.setPadding(s.left, s.top, s.right, s.bottom + 24.dp); WindowInsets.CONSUMED
@@ -42,27 +54,71 @@ class SettingsActivity : Activity() {
             android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
     }
 
-    override fun onResume() { super.onResume(); build() }
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("page", page) }
+    override fun onResume() { super.onResume(); open(page) }
+
+    private fun open(p: String?) {
+        onBackInvokedDispatcher.unregisterOnBackInvokedCallback(onBack)
+        if (p != null) onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, onBack)
+        val moved = p != page
+        page = p
+        build()
+        if (moved) {
+            scroll.scrollTo(0, 0); scroll.post { scroll.scrollTo(0, 0) }
+            list.alpha = 0f; list.translationX = (if (p != null) 48 else -48) * density
+            list.animate().alpha(1f).translationX(0f).setDuration(380).setInterpolator(Theme.ease).start()
+        }
+    }
 
     private fun build() {
         val at = scroll.scrollY
-        list.removeAllViews()
-        list.addView(text("Quiet Launcher", 28f, fg, true).apply { setPadding(24.dp, 28.dp, 24.dp, 4.dp) })
-        list.addView(text("No internet permission. Everything stays on this phone.", 14f, dim).apply { setPadding(24.dp, 0, 24.dp, 8.dp) })
+        list.removeAllViews(); group = null
+        if (page != null) list.addView(android.widget.ImageView(this).apply {
+            setImageDrawable(glyph(R.drawable.g_back, Theme.text)); scaleType = android.widget.ImageView.ScaleType.CENTER
+            background = ripple(Theme.card, 99); contentDescription = "Back"; setOnClickListener { open(null) }
+        }, LinearLayout.LayoutParams(48.dp, 48.dp).apply { setMargins(16.dp, 12.dp, 0, 0) })
+        list.addView(text(page ?: "Quiet", 38f).apply {
+            typeface = Theme.weight(500); isAccessibilityHeading = true
+            setPadding(26.dp, if (page == null) 72.dp else 28.dp, 26.dp, if (page == null) 2.dp else 20.dp)
+        })
+        if (page == null) {
+            list.addView(text("No internet permission. Everything stays on this phone.", 16f, Theme.dim).apply { setPadding(26.dp, 0, 26.dp, 22.dp) })
+            val roles = getSystemService(RoleManager::class.java)
+            if (!roles.isRoleHeld(RoleManager.ROLE_HOME)) list.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; background = ripple(Theme.accent, 28); setPadding(22.dp, 18.dp, 22.dp, 18.dp)
+                addView(text("Set as default home app", 18f, Theme.onAccent, true))
+                addView(text("App shortcuts and Private Space need this", 14.5f, Theme.onAccent))
+                setOnClickListener { startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_HOME), 1) }
+            }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(16.dp, 0, 16.dp, 16.dp) })
+            group()
+            for ((name, icon, about) in PAGES) row(name, about, icon = icon) { open(name) }
+        } else rows(page!!)
+        polish()
+        scroll.post { scroll.scrollTo(0, at) }
+    }
 
-        val roles = getSystemService(RoleManager::class.java)
-        if (!roles.isRoleHeld(RoleManager.ROLE_HOME)) row("Set as default home app", "App shortcuts and Private Space need this") {
-            startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_HOME), 1)
+    /** Rounds the outer corners of each card group and keeps the inner ones tight. */
+    private fun polish() {
+        for (i in 0 until list.childCount) {
+            val g = list.getChildAt(i) as? LinearLayout ?: continue
+            if (g.tag != "group") continue
+            for (n in 0 until g.childCount)
+                g.getChildAt(n).background = ripple(Theme.card, if (n == 0) 26 else 6, if (n == g.childCount - 1) 26 else 6)
         }
+    }
 
-        head("Home screen")
+    private fun rows(p: String) {
+        group()
+        when (p) {
+            "Home screen" -> {
         number("Columns", Store::columns, 4..8, ::refit)
         number("Rows", Store::rows, 5..12, ::refit)
         number("Dock icons", Store::dockColumns, 3..7, ::refit)
         toggle("App names", null, Store::labelsHome)
         toggle("Hide status bar", null, Store::immersive)
 
-        head("Look")
+            }
+            "Look" -> {
         number("Icon size", Store::iconSize, 40..72, ::reloadIcons, 4)
         choice("Icon shape", Store::iconShape, Icons.SHAPES, ::reloadIcons)
         val packs = Icons.packs(this)
@@ -71,10 +127,11 @@ class SettingsActivity : Activity() {
         }
         toggle("Themed icons", "Colors icons from your wallpaper, where the app supports it", Store::themedIcons, ::reloadIcons)
         choice("Font", Store::font, listOf("google-sans", "sans-serif", "sans-serif-condensed", "serif", "monospace", "casual"))
-        toggle("Edge light", "A glass edge in your wallpaper's colors", Store::edgeLight)
+        toggle("Edge light", "A fine lit edge on the dock and search bar", Store::edgeLight)
         toggle("Blur", "Behind the app page, search and folders", Store::blur)
 
-        head("App page")
+            }
+            "App page" -> {
         number("Columns", Store::drawerColumns, 3..7)
         toggle("App names", null, Store::labelsDrawer)
         toggle("Categories", null, Store::categoriesOn)
@@ -83,7 +140,8 @@ class SettingsActivity : Activity() {
             Apps.reload()
         }
 
-        head("Gestures")
+            }
+            "Gestures" -> {
         for (g in Store.GESTURES.keys) {
             val v = Store.gesture(g)
             row(g, if (v.startsWith("app:")) Apps[v.removePrefix("app:")]?.label ?: "Missing app" else v) {
@@ -95,27 +153,33 @@ class SettingsActivity : Activity() {
                 }
             }
         }
+        group()
         row("Lock and recents service", "Needed for the Lock screen and Recent apps actions") { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
 
-        head("Privacy")
+            }
+            "Privacy" -> {
         row("Hidden apps", "Asks for your fingerprint or screen lock") { authenticate("Hidden apps") { hidden() } }
+        group()
         toggle("Block screenshots of home", "Also blanks the launcher in screen recordings and casts", Store::secureWindow)
         toggle("Count app launches", "For “Most used” and search suggestions. Off by default", Store::countLaunches) {
             if (!Store.countLaunches) Store.clearLaunches()
         }
         if (Store.countLaunches) row("Clear launch counts", null) { Store.clearLaunches(); Apps.reload(); toast("Cleared") }
+        group()
         toggle("Search contacts", "Reads contacts on this phone only", Store::searchContacts) {
             if (Store.searchContacts && checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
         }
         choice("Web search opens", Store::searchEngine, SearchPanel.ENGINES.keys.toList())
+        group()
         row("Notification badges", "Needs notification access. Only a count per app is kept, in memory") {
             open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(this, BadgeService::class.java).flattenToString()))
         }
         toggle("Numbers on badges", null, Store::badgeNumbers)
 
-        head("Backup")
+            }
+            "Backup" -> {
         row("Save backup", "An unencrypted file, including your hidden app list") {
             authenticate("Save backup") {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -127,7 +191,8 @@ class SettingsActivity : Activity() {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 4)
             }
         }
-        scroll.post { scroll.scrollTo(0, at) }
+            }
+        }
     }
 
     private fun refit() { Store.layout.refit(Store.columns, Store.rows, Store.dockColumns); Store.saveLayout() }
@@ -163,49 +228,55 @@ class SettingsActivity : Activity() {
 
     // region rows
 
-    private fun head(s: String) = list.addView(text(s, 14f, Theme.accent, true).apply {
-        setPadding(24.dp, 28.dp, 24.dp, 6.dp); isAccessibilityHeading = true
-    })
+    private fun group() {
+        group = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "group" }
+        list.addView(group, LinearLayout.LayoutParams(-1, -2).apply { setMargins(16.dp, 0, 16.dp, 14.dp) })
+    }
 
-    private fun row(title: String, sub: String?, end: View? = null, act: (() -> Unit)?) {
-        list.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; setPadding(24.dp, 12.dp, 20.dp, 12.dp); minimumHeight = 56.dp
+    private fun row(title: String, sub: String?, end: View? = null, icon: Int = 0, act: (() -> Unit)?) {
+        group!!.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(if (icon != 0) 16.dp else 22.dp, 15.dp, 18.dp, 15.dp); minimumHeight = 68.dp
+            if (icon != 0) addView(android.widget.ImageView(context).apply {
+                setImageDrawable(glyph(icon, Theme.onContainer)); scaleType = android.widget.ImageView.ScaleType.CENTER
+                background = fill(Theme.container, 99)
+            }, LinearLayout.LayoutParams(42.dp, 42.dp).apply { marginEnd = 16.dp })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(text(title, 16.5f, fg)); if (sub != null) addView(text(sub, 13.5f, dim))
+                addView(text(title, 17.5f)); if (sub != null) addView(text(sub, 14.5f, Theme.dim).apply { setPadding(0, 1.dp, 0, 0) })
             }, LinearLayout.LayoutParams(0, -2, 1f))
             if (end != null) addView(end)
-            if (act != null) {
-                setBackgroundResource(android.util.TypedValue().also { theme.resolveAttribute(android.R.attr.selectableItemBackground, it, true) }.resourceId)
-                setOnClickListener { act() }
-            }
-        })
+            if (act != null) setOnClickListener { act() }
+        }, LinearLayout.LayoutParams(-1, -2).apply { if (group!!.childCount > 0) topMargin = 3.dp })
     }
 
     private fun toggle(title: String, sub: String?, p: KMutableProperty0<Boolean>, after: () -> Unit = {}) {
-        val s = Switch(this).apply { isChecked = p.get(); isClickable = false; isFocusable = false }
+        val s = Toggle(this, p.get())
         row(title, sub, s) { p.set(!p.get()); after(); build() }
+        (s.parent as View).stateDescription = if (p.get()) "On" else "Off"
     }
 
     private fun choice(title: String, p: KMutableProperty0<String>, options: List<String>, after: () -> Unit = {}) =
-        row(title, p.get()) { pick(title, options) { p.set(options[it]); after() } }
+        row(title, nice(p.get())) { pick(title, options.map(::nice)) { p.set(options[it]); after() } }
+
+    private fun nice(v: String) = mapOf("google-sans" to "Google Sans", "sans-serif" to "Roboto", "sans-serif-condensed" to "Roboto Condensed",
+        "serif" to "Serif", "monospace" to "Monospace", "casual" to "Casual")[v] ?: v
 
     private fun pick(title: String, options: List<String>, done: (Int) -> Unit) {
         AlertDialog.Builder(this).setTitle(title).setItems(options.toTypedArray()) { _, n -> done(n); build() }.show()
     }
 
     private fun number(title: String, p: KMutableProperty0<Int>, range: IntRange, after: () -> Unit = {}, step: Int = 1) {
-        fun button(s: String, d: Int, name: String): TextView = text(s, 22f, fg).apply {
-            gravity = Gravity.CENTER; contentDescription = name; width = 48.dp; height = 48.dp
+        fun button(s: String, d: Int, name: String): TextView = text(s, 22f, Theme.onContainer).apply {
+            gravity = Gravity.CENTER; contentDescription = name; width = 44.dp; height = 44.dp; background = ripple(Theme.container, 99)
             isEnabled = p.get() + d in range; alpha = if (isEnabled) 1f else .3f
             setOnClickListener { p.set(p.get() + d); after(); build() }
         }
         row(title, null, LinearLayout(this).apply {
             gravity = Gravity.CENTER
             addView(button("−", -step, "Fewer: $title"))
-            addView(text("${p.get()}", 17f, fg, true).apply { gravity = Gravity.CENTER; minWidth = 28.dp })
+            addView(text("${p.get()}", 18f).apply { typeface = Theme.weight(500); gravity = Gravity.CENTER; minWidth = 44.dp })
             addView(button("+", step, "More: $title"))
-        }, null)
+        }, act = null)
     }
 
     // endregion

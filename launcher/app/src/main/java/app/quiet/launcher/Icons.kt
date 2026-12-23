@@ -6,6 +6,7 @@ import android.content.pm.LauncherActivityInfo
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -30,7 +31,7 @@ class Icons(private val ctx: Context) {
     private val shape = Store.iconShape
 
     fun forApp(a: LauncherActivityInfo): Bitmap {
-        pack?.icon(a.componentName.flattenToString())?.let { return raw(it) }
+        pack?.icon(a.componentName.flattenToString())?.let { return lift(raw(it)) }
         return render(a.getIcon(ctx.resources.displayMetrics.densityDpi.coerceAtLeast(480)))
     }
 
@@ -39,9 +40,20 @@ class Icons(private val ctx: Context) {
 
     private fun raw(d: Drawable) = bitmap { d.setBounds(0, 0, size, size); d.draw(it) }
 
+    /** Bakes a soft contact shadow around the icon, so drawing it stays a single bitmap blit. */
+    private fun lift(b: Bitmap): Bitmap {
+        val m = (size * MARGIN).toInt(); val at = IntArray(2)
+        val shade = b.extractAlpha(Paint().apply { maskFilter = BlurMaskFilter(size * .055f, BlurMaskFilter.Blur.NORMAL) }, at)
+        return Bitmap.createBitmap(size + 2 * m, size + 2 * m, Bitmap.Config.ARGB_8888).also {
+            val c = Canvas(it)
+            c.drawBitmap(shade, (m + at[0]).toFloat(), m + at[1] + size * .03f, Paint().apply { color = 0x4D000000 })
+            c.drawBitmap(b, m.toFloat(), m.toFloat(), null)
+        }
+    }
+
     fun render(d: Drawable): Bitmap {
         val mono = if (themed && d is AdaptiveIconDrawable) d.monochrome else null
-        if (shape == "Original" && mono == null) return raw(d)
+        if (shape == "Original" && mono == null) return lift(raw(d))
         val s = size.toFloat()
         val square = bitmap { c ->
             val pad = (s / 4).toInt() // adaptive layers are 108dp around a 72dp viewport
@@ -62,14 +74,16 @@ class Icons(private val ctx: Context) {
             }
         }
         // Painting the picture through a shader gives smooth edges; clipPath leaves them jagged.
-        return bitmap { c ->
+        return lift(bitmap { c ->
             c.drawPath(path(shape, s), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                 shader = BitmapShader(square, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
             })
-        }
+        })
     }
 
     companion object {
+        /** Room for the shadow on each side, as a fraction of the icon. */
+        const val MARGIN = .12f
         val SHAPES = listOf("Squircle", "Circle", "Rounded", "Teardrop", "Original")
 
         fun path(shape: String, s: Float) = Path().apply {

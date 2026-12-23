@@ -43,10 +43,19 @@ class ScreenTest {
     @Before fun fakeApps() {
         val la = shadowOf(Apps.la)
         names.forEachIndexed { n, s ->
-            val hue = n * 137f % 360
-            val icon = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888).also {
-                val c = Canvas(it); c.drawColor(Color.HSVToColor(floatArrayOf(hue, .55f, .8f)))
-                c.drawText(s.take(1), 96f, 130f, Paint(1).apply { color = Color.WHITE; textSize = 100f; textAlign = Paint.Align.CENTER })
+            // Stand-ins with real-looking glyphs, so the pictures judge the design fairly.
+            val g = mapOf("Amazon" to "store", "Calculator" to "tools", "Calendar" to "widget", "Camera" to "camera", "Chess" to "game", "Chrome" to "globe",
+                "Clock" to "clock", "Contacts" to "person", "Discord" to "game", "Drive" to "archive", "Files" to "folder", "Gmail" to "mail", "Keep" to "pencil",
+                "Maps" to "pin", "Messages" to "chat", "Music" to "media", "Netflix" to "media", "Phone" to "phone", "Photos" to "image", "Play Store" to "store",
+                "Reddit" to "chat", "Settings" to "gear", "Signal" to "shield", "Spotify" to "media", "Weather" to "globe", "YouTube" to "media")[s]
+            val ctx = RuntimeEnvironment.getApplication()
+            val icon = Bitmap.createBitmap(324, 324, Bitmap.Config.ARGB_8888).also {
+                val c = Canvas(it); val hue = n * 137f % 360; val pale = n % 3 == 0
+                c.drawPaint(Paint().apply { shader = LinearGradient(0f, 54f, 0f, 270f, Color.HSVToColor(floatArrayOf(hue, if (pale) .04f else .62f, .98f)),
+                    Color.HSVToColor(floatArrayOf((hue + 18) % 360, if (pale) .1f else .8f, if (pale) .93f else .78f)), Shader.TileMode.CLAMP) })
+                ctx.getDrawable(ctx.resources.getIdentifier("g_$g", "drawable", ctx.packageName))!!.mutate().apply {
+                    setTint(if (pale) Color.HSVToColor(floatArrayOf(hue, .75f, .65f)) else Color.WHITE); setBounds(100, 100, 224, 224); draw(c)
+                }
             }
             Fake.add(la, s, icon)
         }
@@ -239,7 +248,11 @@ class ScreenTest {
     @Test fun settingsAndBackup() {
         Store.columns = 5
         val a = Robolectric.buildActivity(SettingsActivity::class.java).setup().get(); settle()
-        shot(a.window.decorView, "5-settings")
+        bars(a.window.decorView); shot(a.window.decorView, "set-1")
+        val open = SettingsActivity::class.java.getDeclaredMethod("open", String::class.java).apply { isAccessible = true }
+        for ((n, p) in listOf("Home screen", "Look", "App page", "Gestures", "Privacy", "Backup").withIndex()) {
+            open.invoke(a, p); settle(); if (n in 1..4) shot(a.window.decorView, "set-${n + 1}")
+        }
         Store.columns = 6; Store.toggle("hidden", "x"); Store.setGesture("Pinch in", "Search")
         val text = Store.export()
         Store.columns = 4; Store.toggle("hidden", "x"); Store.setGesture("Pinch in", "None")
