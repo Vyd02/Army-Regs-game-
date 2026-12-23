@@ -1,0 +1,452 @@
+package app.quiet.launcher
+
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.text.TextPaint
+import android.text.TextUtils
+import android.view.GestureDetector
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextClock
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** An app, shortcut or folder: icon, label and badge drawn in one pass. */
+class IconView(c: Context) : View(c) {
+    private var bmp: Bitmap? = null
+    private var minis: List<Bitmap> = emptyList()
+    private var folder = false
+    private var label = ""
+    private var shown = true
+    private var badge = 0
+    private val pic = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val glass = Glass(18.dp.toFloat())
+    private val iconPx get() = Store.iconSize.dp
+
+    init {
+        isClickable = true; isLongClickable = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    fun icon(b: Bitmap?, text: String, showLabel: Boolean, color: Int, count: Int = 0) =
+        bind(b, emptyList(), false, text, showLabel, color, count)
+    fun folder(icons: List<Bitmap>, text: String, showLabel: Boolean, color: Int, count: Int) =
+        bind(null, icons.take(4), true, text, showLabel, color, count)
+
+    private fun bind(b: Bitmap?, m: List<Bitmap>, f: Boolean, text: String, showLabel: Boolean, color: Int, count: Int) {
+        bmp = b; minis = m; folder = f; label = text; shown = showLabel; badge = count
+        tp.color = color; tp.typeface = Theme.face; tp.textSize = 12 * resources.displayMetrics.scaledDensity
+        if (color == Color.WHITE) tp.setShadowLayer(6f, 0f, 1f, 0x99000000.toInt()) else tp.clearShadowLayer()
+        contentDescription = when {
+            count > 0 -> "$text, $count notifications"
+            f -> "$text, folder"
+            else -> text
+        }
+        invalidate()
+    }
+
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w),
+        if (MeasureSpec.getMode(h) == MeasureSpec.EXACTLY) MeasureSpec.getSize(h) else iconPx + (if (shown) 42.dp else 22.dp))
+
+    override fun setPressed(p: Boolean) {
+        super.setPressed(p)
+        animate().scaleX(if (p) .92f else 1f).scaleY(if (p) .92f else 1f).setDuration(90).start()
+    }
+
+    override fun onDraw(c: Canvas) {
+        val s = iconPx.coerceAtMost(minOf(width, height)).toFloat()
+        val textH = if (shown) tp.textSize * 1.6f else 0f
+        val left = (width - s) / 2
+        val top = ((height - s - textH) / 2).coerceAtLeast(0f)
+        if (folder) {
+            glass.setBounds(left.toInt(), top.toInt(), (left + s).toInt(), (top + s).toInt())
+            glass.draw(c)
+            val m = s * .34f; val gap = s * .08f; val o = (s - 2 * m - gap) / 2
+            minis.forEachIndexed { i, b ->
+                val x = left + o + (i % 2) * (m + gap); val y = top + o + (i / 2) * (m + gap)
+                c.drawBitmap(b, null, RectF(x, y, x + m, y + m), pic)
+            }
+        } else bmp?.let { c.drawBitmap(it, null, RectF(left, top, left + s, top + s), pic) }
+
+        if (badge > 0) {
+            val number = Store.badgeNumbers
+            val r = if (number) 9.dp.toFloat() else 6.dp.toFloat()
+            dot.color = Theme.accent
+            c.drawCircle(left + s - r * .6f, top + r * .6f, r, dot)
+            if (number) {
+                dot.color = 0xFF101416.toInt(); dot.textAlign = Paint.Align.CENTER; dot.textSize = 11.dp.toFloat()
+                c.drawText(if (badge > 99) "99" else "$badge", left + s - r * .6f, top + r * .6f + 4.dp, dot)
+            }
+        }
+        if (shown) {
+            val t = TextUtils.ellipsize(label, tp, width - 6.dp.toFloat(), TextUtils.TruncateAt.END)
+            c.drawText(t, 0, t.length, width / 2f, top + s + tp.textSize * 1.35f, tp)
+        }
+    }
+}
+
+/** Built-in clock tile, so the default home needs no other app's widget. */
+@SuppressLint("ViewConstructor")
+class ClockTile(c: Context, onTap: () -> Unit) : LinearLayout(c) {
+    init {
+        orientation = VERTICAL; gravity = Gravity.CENTER_VERTICAL
+        setPadding(12.dp, 0, 12.dp, 0)
+        fun clock(size: Float, h12: String, h24: String, bold: Boolean) = TextClock(c).apply {
+            format12Hour = h12; format24Hour = h24; textSize = size; setTextColor(Theme.onWall)
+            typeface = if (bold) Theme.faceBold else Theme.face; includeFontPadding = false
+            fontFeatureSettings = "tnum"
+        }
+        addView(clock(68f, "h:mm", "HH:mm", false))
+        addView(clock(17f, "EEEE, MMMM d", "EEEE, d MMMM", true).apply { setPadding(4.dp, 6.dp, 0, 0) })
+        setOnClickListener { onTap() }
+    }
+}
+
+/**
+ * Frame around widgets. Detects long press even when the widget takes the touch,
+ * and flips between widgets with a vertical swipe when it holds a stack.
+ */
+@SuppressLint("ViewConstructor")
+class WidgetFrame(c: Context, val stacked: Boolean, val onLong: (WidgetFrame) -> Unit) : FrameLayout(c) {
+    var index = 0; private set
+    var onFlip: ((Int) -> Unit)? = null
+    private val slop = ViewConfiguration.get(c).scaledTouchSlop
+    private var dx = 0f; private var dy = 0f
+    private var fired = false
+    private val dots = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val press = Runnable {
+        fired = true
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        onLong(this)
+    }
+
+    fun show(i: Int) {
+        index = i.coerceIn(0, (childCount - 1).coerceAtLeast(0))
+        for (n in 0 until childCount) getChildAt(n).visibility = if (n == index) VISIBLE else INVISIBLE
+        invalidate()
+    }
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dx = e.x; dy = e.y; fired = false
+                postDelayed(press, ViewConfiguration.getLongPressTimeout().toLong())
+            }
+            MotionEvent.ACTION_MOVE -> if (abs(e.x - dx) > slop || abs(e.y - dy) > slop) removeCallbacks(press)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> removeCallbacks(press)
+        }
+        super.dispatchTouchEvent(e)
+        return true
+    }
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        if (fired) return true
+        return stacked && e.actionMasked == MotionEvent.ACTION_MOVE && abs(e.y - dy) > slop &&
+            abs(e.y - dy) > abs(e.x - dx) && !scrollableAt(getChildAt(index), e.x, e.y, if (e.y < dy) 1 else -1)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (stacked && !fired && e.actionMasked == MotionEvent.ACTION_UP && abs(e.y - dy) > slop * 2) {
+            val up = e.y < dy
+            show((index + (if (up) 1 else childCount - 1)) % childCount)
+            getChildAt(index).apply {
+                translationY = (if (up) 1 else -1) * height * .25f; alpha = 0f
+                animate().translationY(0f).alpha(1f).setDuration(200).start()
+            }
+            onFlip?.invoke(index)
+        }
+        return true
+    }
+
+    override fun onDetachedFromWindow() { removeCallbacks(press); super.onDetachedFromWindow() }
+
+    override fun dispatchDraw(c: Canvas) {
+        super.dispatchDraw(c)
+        if (!stacked) return
+        val gap = 9.dp; var y = height / 2f - (childCount - 1) * gap / 2f
+        for (i in 0 until childCount) {
+            dots.color = Theme.onWall.alpha(if (i == index) .95f else .35f)
+            c.drawCircle(width - 4.dp.toFloat(), y, 2.5f * density, dots); y += gap
+        }
+    }
+}
+
+/** True if something under (x, y) can itself scroll vertically in [dir]. */
+fun scrollableAt(v: View?, x: Float, y: Float, dir: Int): Boolean {
+    if (v == null || v.visibility != View.VISIBLE) return false
+    if (v.canScrollVertically(dir)) return true
+    if (v is ViewGroup) for (i in v.childCount - 1 downTo 0) {
+        val k = v.getChildAt(i)
+        val lx = x + v.scrollX - k.left; val ly = y + v.scrollY - k.top
+        if (lx >= 0 && ly >= 0 && lx < k.width && ly < k.height && scrollableAt(k, lx, ly, dir)) return true
+    }
+    return false
+}
+
+/** One page of the home grid, also used for the dock. */
+class CellGrid(c: Context, var cols: Int, var rows: Int) : ViewGroup(c) {
+    val cw get() = (width - paddingLeft - paddingRight).coerceAtLeast(1) / cols.toFloat()
+    val ch get() = (height - paddingTop - paddingBottom).coerceAtLeast(1) / rows.toFloat()
+    private var ghost: IntArray? = null
+    private val ghostGlass = Glass(20.dp.toFloat(), .2f)
+
+    init { setWillNotDraw(false); clipChildren = false; clipToPadding = false }
+
+    fun put(v: View, i: Item) { v.tag = i; addView(v) }
+    fun find(i: Item): View? = (0 until childCount).map { getChildAt(it) }.firstOrNull { it.tag === i }
+
+    /** Highlights where a drop would land. */
+    fun ghost(x: Int, y: Int, w: Int, h: Int) { ghost = intArrayOf(x, y, w, h); invalidate() }
+    fun clearGhost() { if (ghost != null) { ghost = null; invalidate() } }
+
+    override fun onDraw(c: Canvas) {
+        val g = ghost ?: return
+        val l = paddingLeft + g[0] * cw; val t = paddingTop + g[1] * ch
+        ghostGlass.setBounds((l + 4.dp).toInt(), (t + 4.dp).toInt(), (l + g[2] * cw - 4.dp).toInt(), (t + g[3] * ch - 4.dp).toInt())
+        ghostGlass.draw(c)
+    }
+
+    override fun onMeasure(ws: Int, hs: Int) {
+        val w = MeasureSpec.getSize(ws); val h = MeasureSpec.getSize(hs)
+        setMeasuredDimension(w, h)
+        val uw = (w - paddingLeft - paddingRight) / cols.toFloat(); val uh = (h - paddingTop - paddingBottom) / rows.toFloat()
+        for (n in 0 until childCount) {
+            val v = getChildAt(n); val i = v.tag as Item
+            v.measure(MeasureSpec.makeMeasureSpec((i.w * uw).toInt(), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec((i.h * uh).toInt(), MeasureSpec.EXACTLY))
+        }
+    }
+
+    override fun onLayout(ch0: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        for (n in 0 until childCount) {
+            val v = getChildAt(n); val i = v.tag as Item
+            val x = paddingLeft + (i.x * cw).toInt(); val y = paddingTop + (i.y * ch).toInt()
+            v.layout(x, y, x + v.measuredWidth, y + v.measuredHeight)
+        }
+    }
+}
+
+/** Horizontal home pages plus every home gesture. */
+@SuppressLint("ViewConstructor")
+class Pager(c: Context, private val onGesture: (String) -> Unit, private val onEmptyLong: (Float, Float) -> Unit) : ViewGroup(c) {
+    var page = 0; private set
+    var onScroll: ((Float) -> Unit)? = null
+    private val slop = ViewConfiguration.get(c).scaledTouchSlop
+    private var dx = 0f; private var dy = 0f; private var startScroll = 0
+    private var mode = 0 // 0 undecided, 1 paging, 2 vertical, 3 done
+    private var fingers = 1
+    private var vt: VelocityTracker? = null
+    private var anim: ValueAnimator? = null
+
+    private val taps = GestureDetector(c, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent) = true
+        override fun onDoubleTap(e: MotionEvent): Boolean { onGesture("Double tap"); return true }
+        override fun onLongPress(e: MotionEvent) {
+            if (mode == 0 && fingers == 1) {
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); mode = 3; onEmptyLong(e.x, e.y)
+            }
+        }
+    })
+    private val pinch = ScaleGestureDetector(c, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(d: ScaleGestureDetector): Boolean {
+            if (d.scaleFactor < .8f && mode != 3) { mode = 3; settle(0f); onGesture("Pinch in") }
+            return false // keep accumulating from the start of the pinch
+        }
+    }).apply { isQuickScaleEnabled = false }
+
+    fun go(p: Int, animate: Boolean = true) {
+        page = p.coerceIn(0, (childCount - 1).coerceAtLeast(0))
+        anim?.cancel()
+        val target = page * width
+        if (!animate || width == 0) { scrollX = target; report(); return }
+        anim = ValueAnimator.ofInt(scrollX, target).apply {
+            duration = 280; interpolator = DecelerateInterpolator(1.8f)
+            addUpdateListener { scrollX = it.animatedValue as Int; report() }
+            start()
+        }
+    }
+
+    private fun report() = onScroll?.invoke(if (width == 0) 0f else scrollX / width.toFloat()).let { }
+
+    private fun settle(vx: Float) {
+        if (width == 0) return
+        val at = scrollX / width.toFloat()
+        go(when {
+            vx < -600 -> kotlin.math.floor(at).toInt() + 1
+            vx > 600 -> kotlin.math.ceil(at).toInt() - 1
+            else -> at.roundToInt()
+        })
+    }
+
+    private fun track(e: MotionEvent) {
+        pinch.onTouchEvent(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dx = e.x; dy = e.y; mode = 0; fingers = 1; startScroll = scrollX
+                anim?.cancel()
+                vt?.recycle(); vt = VelocityTracker.obtain()
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> fingers = maxOf(fingers, e.pointerCount)
+            MotionEvent.ACTION_MOVE -> if (mode == 0) {
+                val mx = e.x - dx; val my = e.y - dy
+                if (abs(mx) > slop && abs(mx) > abs(my) && fingers == 1) { mode = 1; startScroll = scrollX; dx = e.x }
+                else if (abs(my) > slop && abs(my) > abs(mx)) mode = 2
+            }
+        }
+        // Velocity in screen space: our own scrolling must not feed back into it.
+        val o = MotionEvent.obtain(e); o.setLocation(e.rawX, e.rawY); vt?.addMovement(o); o.recycle()
+    }
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        track(e)
+        if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+            if (mode == 0 && scrollX != page * width) settle(0f)
+            return false
+        }
+        if (fingers > 1) return true
+        if (mode == 2) {
+            // Leave vertical swipes to scrolling widgets and stacks.
+            val grid = getChildAt(page) as? CellGrid ?: return true
+            for (i in 0 until grid.childCount) {
+                val v = grid.getChildAt(i)
+                if (dx >= v.left && dx < v.right && dy >= v.top && dy < v.bottom &&
+                    ((v as? WidgetFrame)?.stacked == true || scrollableAt(v, dx - v.left, dy - v.top, if (e.y < dy) 1 else -1))) {
+                    mode = 3; return false
+                }
+            }
+            return true
+        }
+        return mode == 1
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked != MotionEvent.ACTION_DOWN) track(e) // DOWN was tracked while intercepting
+        taps.onTouchEvent(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> if (mode == 1) {
+                val max = (childCount - 1) * width
+                var s = startScroll - (e.x - dx)
+                if (s < 0) s *= .3f else if (s > max) s = max + (s - max) * .3f
+                scrollX = s.toInt(); report()
+            }
+            MotionEvent.ACTION_UP -> {
+                vt?.computeCurrentVelocity(1000)
+                if (mode == 1) settle(vt?.xVelocity ?: 0f)
+                else {
+                    if (mode == 2 && abs(e.y - dy) > 48.dp)
+                        onGesture((if (fingers > 1) "Two-finger swipe " else "Swipe ") + if (e.y < dy) "up" else "down")
+                    settle(0f)
+                }
+                mode = 0
+            }
+            MotionEvent.ACTION_CANCEL -> { settle(0f); mode = 0 }
+        }
+        return true
+    }
+
+    override fun onMeasure(ws: Int, hs: Int) {
+        setMeasuredDimension(MeasureSpec.getSize(ws), MeasureSpec.getSize(hs))
+        for (i in 0 until childCount) getChildAt(i).measure(
+            MeasureSpec.makeMeasureSpec(measuredWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY))
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        for (i in 0 until childCount) getChildAt(i).layout(i * width, 0, (i + 1) * width, height)
+        if (changed) scrollX = page * width
+    }
+
+    override fun shouldDelayChildPressedState() = true
+}
+
+class PageDots(c: Context) : View(c) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    var count = 1; set(v) { field = v; invalidate() }
+    var at = 0f; set(v) { field = v; invalidate() }
+    override fun onDraw(c: Canvas) {
+        if (count < 2) return
+        val gap = 14.dp
+        var x = width / 2f - (count - 1) * gap / 2f
+        for (i in 0 until count) {
+            val near = (1 - abs(at - i)).coerceIn(0f, 1f)
+            p.color = Theme.onWall.alpha(.35f + .6f * near)
+            c.drawCircle(x, height / 2f, (2.4f + 1.4f * near) * density, p); x += gap
+        }
+    }
+}
+
+/** Drag the edges to resize a widget; tap outside to finish. */
+@SuppressLint("ViewConstructor")
+class Resizer(c: Context, private val grid: CellGrid, private val item: Item, private val layout: Layout,
+              private val changed: () -> Unit, private val done: () -> Unit) : View(c) {
+    private val glass = Glass(20.dp.toFloat(), .08f)
+    private val knob = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var side = -1
+    private var orig = IntArray(4)
+    private var sx = 0f; private var sy = 0f
+
+    private fun box(): RectF {
+        val a = IntArray(2); val b = IntArray(2)
+        grid.getLocationInWindow(a); getLocationInWindow(b)
+        val l = a[0] - b[0] + grid.paddingLeft + item.x * grid.cw
+        val t = a[1] - b[1] + grid.paddingTop + item.y * grid.ch
+        return RectF(l, t, l + item.w * grid.cw, t + item.h * grid.ch)
+    }
+
+    private fun knobs(r: RectF) = listOf(r.left to r.centerY(), r.centerX() to r.top, r.right to r.centerY(), r.centerX() to r.bottom)
+
+    override fun onDraw(c: Canvas) {
+        val r = box()
+        glass.setBounds(r.left.toInt(), r.top.toInt(), r.right.toInt(), r.bottom.toInt()); glass.draw(c)
+        knob.color = Theme.accent
+        for ((x, y) in knobs(r)) c.drawCircle(x, y, 9.dp.toFloat(), knob)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                sx = e.x; sy = e.y
+                orig = intArrayOf(item.x, item.y, item.w, item.h)
+                val near = knobs(box()).map { (x, y) -> maxOf(abs(x - e.x), abs(y - e.y)) }
+                side = near.indices.minBy { near[it] }.takeIf { near[it] < 36.dp } ?: -1
+                if (side < 0) done()
+            }
+            MotionEvent.ACTION_MOVE -> if (side >= 0) {
+                val mx = ((e.x - sx) / grid.cw).roundToInt(); val my = ((e.y - sy) / grid.ch).roundToInt()
+                var (x, y, w, h) = orig
+                when (side) {
+                    0 -> { val d = mx.coerceAtMost(w - 1); x += d; w -= d }
+                    1 -> { val d = my.coerceAtMost(h - 1); y += d; h -= d }
+                    2 -> w = (w + mx).coerceAtLeast(1)
+                    3 -> h = (h + my).coerceAtLeast(1)
+                }
+                if ((x != item.x || y != item.y || w != item.w || h != item.h) &&
+                    layout.free(item.page, x, y, w, h, grid.cols, grid.rows, item)) {
+                    item.x = x; item.y = y; item.w = w; item.h = h
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    changed(); invalidate()
+                }
+            }
+        }
+        return true
+    }
+}

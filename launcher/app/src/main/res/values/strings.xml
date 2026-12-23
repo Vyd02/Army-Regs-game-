@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Quiet Launcher</string>
+    <string name="settings_name">Quiet Settings</string>
+    <string name="badge_service">Quiet: notification badges</string>
+    <string name="gesture_service">Quiet: lock and recents gestures</string>
+    <string name="gesture_service_desc">Lets a home screen gesture turn the screen off, open recents, or pull down notifications. It receives no events and cannot read what is on your screen.</string>
+</resources>

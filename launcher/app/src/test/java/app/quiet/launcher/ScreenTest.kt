@@ -1,0 +1,240 @@
+package app.quiet.launcher
+
+import android.content.ComponentName
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.LauncherActivityInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.os.Looper
+import android.os.Process
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.TextView
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/** Drives the real activities with fake apps, and saves pictures to build/screens. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w427dp-h952dp-480dpi")
+class ScreenTest {
+    private val names = listOf("Amazon", "Calculator", "Calendar", "Camera", "Chess", "Chrome", "Clock", "Contacts", "Discord",
+        "Drive", "Files", "Gmail", "Keep", "Maps", "Messages", "Music", "Netflix", "Phone", "Photos", "Play Store", "Reddit", "Settings",
+        "Signal", "Spotify", "Weather", "YouTube")
+
+    @Before fun fakeApps() {
+        val la = shadowOf(Apps.la)
+        names.forEachIndexed { n, s ->
+            val hue = n * 137f % 360
+            val icon = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888).also {
+                val c = Canvas(it); c.drawColor(Color.HSVToColor(floatArrayOf(hue, .55f, .8f)))
+                c.drawText(s.take(1), 96f, 130f, Paint(1).apply { color = Color.WHITE; textSize = 100f; textAlign = Paint.Align.CENTER })
+            }
+            Fake.add(la, s, icon)
+        }
+        Apps.reload(); settle()
+    }
+
+    @org.junit.After fun detach() { Apps.onChange = null; Badges.onChange = null }
+
+    private fun settle() = repeat(3) {
+        Apps.io.submit {}.get(20, TimeUnit.SECONDS)
+        shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
+    }
+
+    private fun shot(v: View, name: String) {
+        val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        c.drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, v.width.toFloat(), v.height.toFloat(), 0xFF24524A.toInt(), 0xFF1D2B4F.toInt(), Shader.TileMode.CLAMP) })
+        v.draw(c)
+        File("build/screens").mkdirs()
+        File("build/screens/$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun <T> all(v: View, k: Class<T>): List<T> =
+        (if (k.isInstance(v)) listOf(k.cast(v)!!) else emptyList()) +
+            if (v is ViewGroup) (0 until v.childCount).flatMap { all(v.getChildAt(it), k) } else emptyList()
+
+    private fun swipe(v: View, x0: Float, y0: Float, x1: Float, y1: Float) {
+        val t = android.os.SystemClock.uptimeMillis()
+        fun send(a: Int, x: Float, y: Float, d: Long) = MotionEvent.obtain(t, t + d, a, x, y, 0).let { v.dispatchTouchEvent(it); it.recycle() }
+        send(MotionEvent.ACTION_DOWN, x0, y0, 0)
+        for (i in 1..10) send(MotionEvent.ACTION_MOVE, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, i * 16L)
+        send(MotionEvent.ACTION_UP, x1, y1, 170)
+        settle()
+    }
+
+    @Test fun homeDrawerSearch() {
+        val first = Robolectric.buildActivity(HomeActivity::class.java)
+        val c = Robolectric.buildActivity(HomeActivity::class.java)
+        assertEquals(names.size, Apps.all.size)
+        first.setup(); settle(); first.pause().stop().destroy() // lays out the default home
+        fun app(n: String) = Apps.all.first { it.label == n }.key
+        val l = Store.layout
+        for ((i, n) in listOf("Phone", "Messages", "Chrome", "Gmail", "Camera").withIndex()) l.items += Item(Kind.APP, app(n), page = Item.DOCK, x = i)
+        for ((i, n) in listOf("Maps", "Spotify", "Photos").withIndex()) l.items += Item(Kind.APP, app(n), x = i, y = 6)
+        val f = Item(Kind.FOLDER, title = "Social", x = 3, y = 6)
+        for (n in listOf("Discord", "Reddit", "Signal")) f.children += Item(Kind.APP, app(n))
+        l.items += f
+        l.items += Item(Kind.APP, app("Netflix"), page = 1)
+        c.setup(); settle()
+        c.let {
+            val r = c.get().window.decorView
+            shot(r, "1-home")
+            assertEquals(1, all(r, ClockTile::class.java).size)
+            val pager = all(r, Pager::class.java).single()
+            val w = r.width.toFloat(); val h = r.height.toFloat()
+            swipe(r, w * .8f, h * .4f, w * .2f, h * .4f); assertEquals(1, pager.page)
+            swipe(r, w * .2f, h * .4f, w * .8f, h * .4f); assertEquals(0, pager.page)
+
+            swipe(r, w * .5f, h * .6f, w * .5f, h * .3f)
+            assertEquals(1, all(r, Drawer::class.java).size)
+            shot(r, "2-apps")
+            c.newIntent(android.content.Intent(android.content.Intent.ACTION_MAIN)); settle()
+            assertEquals(0, all(r, Drawer::class.java).size)
+
+            swipe(r, w * .5f, h * .4f, w * .5f, h * .7f)
+            val field = all(r, EditText::class.java).single()
+            field.setText("ca"); settle(); shot(r, "3-search")
+            field.setText("12.5*8"); settle()
+            assertTrue(all(r, TextView::class.java).any { it.text.toString() == "100" })
+            c.newIntent(android.content.Intent(android.content.Intent.ACTION_MAIN)); settle()
+
+            all(r, IconView::class.java).first { it.contentDescription == "Social, folder" }.performClick(); settle(); shot(r, "4-folder")
+            c.newIntent(android.content.Intent(android.content.Intent.ACTION_MAIN)); settle()
+
+            // Hidden apps leave the drawer and search, and are not drawn at home.
+            Store.toggle("hidden", app("Maps"))
+            assertTrue(Apps.visible().none { it.label == "Maps" })
+            c.pause().resume(); settle()
+            assertEquals(View.INVISIBLE, all(r, IconView::class.java).first { it.contentDescription == "Maps" }.visibility)
+            c.pause().stop().destroy()
+        }
+    }
+
+    /** Android's drag service isn't available here, so this feeds the drag listener directly. */
+    private fun drag(a: HomeActivity, item: Item, parent: Item?, app: AppEntry?, source: View, path: List<Pair<Float, Float>>) {
+        val k = Class.forName("app.quiet.launcher.HomeActivity\$Drag").declaredConstructors.first { it.parameterCount == 5 }.apply { isAccessible = true }
+        val d = k.newInstance(item, parent, app, source, item !in Store.layout.items && parent == null)
+        HomeActivity::class.java.getDeclaredField("drag").apply { isAccessible = true }.set(a, d)
+        val on = HomeActivity::class.java.getDeclaredMethod("onDrag", android.view.DragEvent::class.java).apply { isAccessible = true }
+        fun send(act: Int, x: Float, y: Float) {
+            val e = org.mockito.Mockito.mock(android.view.DragEvent::class.java)
+            org.mockito.Mockito.`when`(e.action).thenReturn(act); org.mockito.Mockito.`when`(e.x).thenReturn(x)
+            org.mockito.Mockito.`when`(e.y).thenReturn(y); org.mockito.Mockito.`when`(e.localState).thenReturn(d)
+            on.invoke(a, e)
+        }
+        send(android.view.DragEvent.ACTION_DRAG_STARTED, 0f, 0f)
+        for ((x, y) in path) { send(android.view.DragEvent.ACTION_DRAG_LOCATION, x, y); shadowOf(Looper.getMainLooper()).idleFor(50, TimeUnit.MILLISECONDS) }
+        send(android.view.DragEvent.ACTION_DROP, path.last().first, path.last().second)
+        send(android.view.DragEvent.ACTION_DRAG_ENDED, 0f, 0f)
+        settle()
+    }
+
+    @Test fun dragAndDrop() {
+        val c = Robolectric.buildActivity(HomeActivity::class.java); c.setup(); settle()
+        val a = c.get(); val r = a.window.decorView; val l = Store.layout
+        l.items.clear()
+        val ak = Apps.all
+        val one = Item(Kind.APP, ak[0].key, x = 0, y = 6); val two = Item(Kind.APP, ak[1].key, x = 2, y = 6)
+        val w1 = Item(Kind.CLOCK, x = 0, y = 0, w = 5, h = 2); val w2 = Item(Kind.CLOCK, x = 0, y = 2, w = 4, h = 2)
+        l.items += listOf(one, two, w1, w2)
+        Store.revision++; c.pause().resume(); settle()
+        fun grid() = all(r, CellGrid::class.java).first()
+        fun at(x: Int, y: Int) = grid().let { (it.paddingLeft + (x + .5f) * it.cw) to (it.paddingTop + (y + .5f) * it.ch) }
+        fun view(i: Item) = all(r, CellGrid::class.java).firstNotNullOf { it.find(i) }
+
+        // Move an app to a free cell.
+        drag(a, one, null, ak[0], view(one), listOf(at(0, 6), at(2, 5), at(4, 5)))
+        assertEquals(4 to 5, one.x to one.y)
+        // Drop it on another app to make a folder, then pull it out again.
+        drag(a, one, null, ak[0], view(one), listOf(at(4, 5), at(2, 6)))
+        val f = l.at(0, 2, 6)!!; assertEquals(Kind.FOLDER, f.kind); assertEquals(listOf(two, one), f.children)
+        drag(a, one, f, ak[0], view(f), listOf(at(2, 6), at(1, 5)))
+        assertEquals(1 to 5, one.x to one.y); assertEquals(two, l.at(0, 2, 6))
+        // Widgets into a stack, flip it, and back out.
+        drag(a, w2, null, null, view(w2), listOf(at(1, 2), at(1, 0)))
+        val s = l.at(0, 1, 0)!!; assertEquals(Kind.STACK, s.kind); assertEquals(5, s.w)
+        val p = at(4, 0); swipe(r, p.first, p.second + 150, p.first, p.second - 150)
+        assertEquals(1, (view(s) as WidgetFrame).index)
+        drag(a, w2, s, null, view(s), listOf(at(1, 0), at(2, 3)))
+        assertTrue(w1 in l.items && w2 in l.items && s !in l.items)
+        // New app from the app page into the dock, and removal through the top bar.
+        val new = Item(Kind.APP, ak[5].key)
+        val dock = all(r, CellGrid::class.java).last(); val dy = r.height - 60f * density
+        drag(a, new, null, ak[5], dock, listOf(at(2, 5), dock.left + dock.cw * 1.5f to dy))
+        assertEquals(Item.DOCK, new.page); assertEquals(1, new.x)
+        drag(a, new, null, ak[5], view(new), listOf(dock.left + dock.cw * 1.5f to dy, at(2, 3), 60f * density to 20f * density))
+        assertTrue(new !in l.items)
+        for (i in l.items) assertTrue(l.items.none { it !== i && it.page == i.page && it.overlaps(i.x, i.y, i.w, i.h) })
+        // Holding without moving opens the menu.
+        drag(a, one, null, ak[0], view(one), listOf(at(1, 5)))
+        assertTrue(all(r, TextView::class.java).any { it.text == "Lock with fingerprint" })
+        shot(r, "6-menu")
+        c.pause().stop().destroy()
+    }
+
+    @Test fun settingsAndBackup() {
+        Store.columns = 5
+        val a = Robolectric.buildActivity(SettingsActivity::class.java).setup().get(); settle()
+        shot(a.window.decorView, "5-settings")
+        Store.columns = 6; Store.toggle("hidden", "x"); Store.setGesture("Pinch in", "Search")
+        val text = Store.export()
+        Store.columns = 4; Store.toggle("hidden", "x"); Store.setGesture("Pinch in", "None")
+        Store.import(text) { true }
+        assertEquals(6, Store.columns); assertTrue("x" in Store.hidden); assertEquals("Search", Store.gesture("Pinch in"))
+        val before = Store.export()
+        for (bad in listOf("", "{}", """{"quiet":1,"settings":{},"home":[{"kind":"NOPE"}]}""")) {
+            assertTrue(runCatching { Store.import(bad) { true } }.isFailure)
+            assertEquals(before, Store.export())
+        }
+    }
+
+    @Test fun jsonRoundTrip() {
+        val l = Layout(mutableListOf(Item(Kind.APP, "a"), Item(Kind.APP, "b", x = 1)))
+        l.merge(l.items[0], l.items[1])
+        assertEquals(l.toJson().toString(), Layout.fromJson(l.toJson()).toJson().toString())
+    }
+
+    @Test fun neverHasInternet() {
+        val c = RuntimeEnvironment.getApplication()
+        val p = c.packageManager.getPackageInfo(c.packageName, android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions!!.toList()
+        assertTrue("$p", p.none { "INTERNET" in it || "NETWORK" in it || "QUERY_ALL" in it })
+    }
+}
+
+private object Fake {
+    fun add(la: org.robolectric.shadows.ShadowLauncherApps, label: String, icon: Bitmap) {
+        val info = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).let {
+            val cn = ComponentName("com.test." + label.lowercase().replace(" ", ""), "Main")
+            val ai = ActivityInfo().apply { packageName = cn.packageName; name = "Main"; applicationInfo = ApplicationInfo().apply { packageName = cn.packageName } }
+            org.mockito.Mockito.mock(LauncherActivityInfo::class.java).also { m ->
+                org.mockito.Mockito.`when`(m.componentName).thenReturn(cn)
+                org.mockito.Mockito.`when`(m.user).thenReturn(Process.myUserHandle())
+                org.mockito.Mockito.`when`(m.label).thenReturn(label)
+                org.mockito.Mockito.`when`(m.applicationInfo).thenReturn(ai.applicationInfo)
+                org.mockito.Mockito.`when`(m.getIcon(org.mockito.ArgumentMatchers.anyInt())).thenReturn(
+                    android.graphics.drawable.AdaptiveIconDrawable(android.graphics.drawable.BitmapDrawable(null, icon), null))
+            }
+        }
+        la.addActivity(Process.myUserHandle(), info)
+    }
+}
