@@ -130,7 +130,7 @@ class SearchPanel(
         val g = GridLayout(a).apply { columnCount = 5 }
         val w = (resources.displayMetrics.widthPixels - 32.dp) / 5
         for (x in list) g.addView(IconView(a).apply {
-            icon(x.icon, x.label, true, Theme.text, Badges.of(x))
+            icon(x.icon, x.label, true, Theme.text, Badges.of(x), x.profile == Profile.PRIVATE)
             setOnClickListener { open(x, this) }
             setOnLongClickListener { hold(x, this); true }
         }, GridLayout.LayoutParams().apply { width = w; height = (Store.iconSize + 40).dp })

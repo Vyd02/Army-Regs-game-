@@ -14,6 +14,10 @@ A private home screen for the Pixel 9 Pro (Android 14 and newer). Plain Kotlin o
 
 Limits worth knowing: an app lock applies only when the app is opened from this launcher, not from a notification, recents or another app. Hidden apps are still listed in Android's own settings. Widgets belong to other apps and use those apps' own network access. Web, Play Store and map searches hand your text to the app you tap.
 
+## Fonts
+
+IBM Plex Sans and Montserrat are bundled under the SIL Open Font License. The license texts are in `app/src/main/assets/licenses`.
+
 ## Install
 
 1. Copy the APK to the phone and open it, or run `adb install quiet-launcher.apk`.
@@ -35,4 +39,4 @@ The key alias must be `quiet`. Updates install over the old version only when si
 
 ## Not included
 
-Built-in weather and news (they need internet; use a widget), online wallpapers, the flower icon layout, popup widgets on icons, and Smart Launcher's finer look controls. Android reserves the recents screen and the swipe-home animation for the phone maker's launcher.
+Built-in weather and news (they need internet; use a widget), online wallpapers, the flower icon layout, folders and shortcuts inside the app page, popup widgets on icons, and Smart Launcher's finer look controls. Android reserves the recents screen and the swipe-home animation for the phone maker's launcher.

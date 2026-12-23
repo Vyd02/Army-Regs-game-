@@ -142,10 +142,10 @@ object Apps {
         fun add(cat: String, i: Intent) = ctx.packageManager.queryIntentActivities(i, 0)
             .forEach { out.putIfAbsent(it.activityInfo.packageName, cat) }
         fun app(c: String) = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, c)
-        add("Communication", Intent(Intent.ACTION_DIAL))
-        add("Communication", app(Intent.CATEGORY_APP_MESSAGING))
-        add("Communication", app(Intent.CATEGORY_APP_EMAIL))
-        add("Communication", app(Intent.CATEGORY_APP_CONTACTS))
+        add("Contacts", Intent(Intent.ACTION_DIAL))
+        add("Contacts", app(Intent.CATEGORY_APP_MESSAGING))
+        add("Contacts", app(Intent.CATEGORY_APP_EMAIL))
+        add("Contacts", app(Intent.CATEGORY_APP_CONTACTS))
         add("Internet", Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE))
         add("Media", app(Intent.CATEGORY_APP_MUSIC))
         add("Media", app(Intent.CATEGORY_APP_GALLERY))
@@ -155,18 +155,22 @@ object Apps {
 
     private fun categorize(a: LauncherActivityInfo, roles: Map<String, String>): String {
         val p = a.componentName.packageName
+        // Messaging and social apps often file themselves under video or photos.
+        if (PEOPLE.any { it in p }) return "Contacts"
         return when (a.applicationInfo.category) {
             ApplicationInfo.CATEGORY_GAME -> "Games"
             ApplicationInfo.CATEGORY_AUDIO, ApplicationInfo.CATEGORY_VIDEO, ApplicationInfo.CATEGORY_IMAGE -> "Media"
-            ApplicationInfo.CATEGORY_SOCIAL -> "Communication"
+            ApplicationInfo.CATEGORY_SOCIAL -> "Contacts"
             ApplicationInfo.CATEGORY_NEWS, ApplicationInfo.CATEGORY_MAPS -> "Internet"
             else -> roles[p] ?: guess(p)
         }
     }
 
+    private val PEOPLE = listOf("musically", "instagram", "snapchat", "life360", "whatsapp", "telegram", "securesms", "facebook", "discord", "twitter")
+
     private val WORDS = listOf(
         "Games" to listOf("game", "chess", "puzzle", "supercell", "roblox", "minecraft"),
-        "Communication" to listOf("messag", "whatsapp", "telegram", "signal", "mail", ".gm", "discord", "slack", "teams", "zoom", "snapchat", "instagram", "facebook", "twitter", "reddit", "contacts", "dialer"),
+        "Contacts" to listOf("messag", "whatsapp", "telegram", "signal", "mail", ".gm", "discord", "slack", "teams", "zoom", "snapchat", "instagram", "facebook", "twitter", "reddit", "contacts", "dialer"),
         "Media" to listOf("music", "video", "photo", "camera", "gallery", "spotify", "netflix", "youtube", "disney", "hulu", "player", "podcast", "audible", "kindle", ".books"),
         "Settings" to listOf("com.android.settings", "com.android.vending", "tips", "safety", "supportapps"),
         "Internet" to listOf("browser", "chrome", "firefox", "news", "maps", "amazon", "ebay", "shop", "weather", "uber", "lyft", "bank", "wallet", "paypal"),
@@ -174,7 +178,17 @@ object Apps {
     fun guess(pkg: String): String =
         WORDS.firstOrNull { (_, w) -> w.any { it in pkg.lowercase() } }?.first ?: "Utilities"
 
-    val BASE_CATEGORIES = listOf("Communication", "Internet", "Games", "Media", "Utilities", "Settings")
+    val BASE_CATEGORIES = listOf("Contacts", "Internet", "Games", "Media", "Utilities", "Settings")
+
+    /** The store, opened inside Private Space when [private] so installs land there. */
+    fun openStore(c: Context, private: Boolean): Boolean = try {
+        val user = privateSpace()
+        if (private && user != null && Build.VERSION.SDK_INT >= 35) {
+            la.getAppMarketActivityIntent(null, user)?.let { c.startIntentSender(it, null, 0, 0, 0); true } ?: false
+        } else {
+            c.startActivity(ctx.packageManager.getLaunchIntentForPackage("com.android.vending") ?: Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
+        }
+    } catch (_: Exception) { false }
 
     /** Long-press shortcuts. Android only answers when we are the default home app. */
     fun shortcuts(app: AppEntry): List<ShortcutInfo> = query(app.pkg, app.user, null,

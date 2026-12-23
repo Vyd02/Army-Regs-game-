@@ -210,16 +210,19 @@ object Store {
     var columns by Pref(5)
     var rows by Pref(7)
     var dockColumns by Pref(5)
-    var drawerColumns by Pref(5)
-    var iconSize by Pref(56)
-    var iconShape by Pref("Squircle")
+    var drawerColumns by Pref(3)
+    var allTab by Pref(false)
+    var layoutLocked by Pref(false)
+    var wallpaperAccent by Pref(false)
+    var iconSize by Pref(62)
+    var iconShape by Pref("Circle")
     var iconPack by Pref("")
     var themedIcons by Pref(false)
     var labelsHome by Pref(true)
     var labelsDrawer by Pref(true)
-    var font by Pref("google-sans") // falls back to the default font if missing
+    var font by Pref("plex")
     var edgeLight by Pref(true)
-    var blur by Pref(true)
+    var blur by Pref(false)
     var immersive by Pref(false)
     var sort by Pref("A to Z")
     var categoriesOn by Pref(true)
@@ -257,7 +260,7 @@ object Store {
 
     fun rename(key: String) = map("renames").optString(key).ifEmpty { null }
     fun setRename(key: String, v: String?) = put("renames", key, v?.ifBlank { null })
-    fun category(key: String) = map("cats").optString(key).ifEmpty { null }
+    fun category(key: String) = map("cats").optString(key).ifEmpty { null }?.let { if (it == "Communication") "Contacts" else it }
     fun setCategory(key: String, v: String?) = put("cats", key, v)
 
     fun launches(): Map<String, Int> = map("launches").let { o -> o.keys().asSequence().associateWith { o.optInt(it) } }

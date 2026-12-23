@@ -220,13 +220,27 @@ class ScreenTest {
         shot(r, "$tag-1-home")
         val home = android.content.Intent(android.content.Intent.ACTION_MAIN)
         val call = HomeActivity::class.java.getDeclaredMethod("gesture", String::class.java).apply { isAccessible = true }
-        call.invoke(c.get(), "Swipe up"); settle(); bars(r); shot(r, "$tag-2-apps"); c.newIntent(home); settle()
+        call.invoke(c.get(), "Swipe up"); settle(); bars(r); shot(r, "$tag-2-apps")
+        HomeActivity::class.java.getDeclaredMethod("appPageSheet").apply { isAccessible = true }.invoke(c.get()); settle(); shot(r, "$tag-2b-sheet")
+        c.newIntent(home); settle()
         call.invoke(c.get(), "Swipe down"); settle(); bars(r, 300.dp)
-        shot(r, "$tag-3-search")
         all(r, EditText::class.java).single().setText("ca"); settle(); shot(r, "$tag-4-search"); c.newIntent(home); settle(); bars(r)
         HomeActivity::class.java.getDeclaredMethod("homeMenu", Float::class.java, Float::class.java).apply { isAccessible = true }
             .invoke(c.get(), 600f, 1200f); settle(); shot(r, "$tag-5-menu")
         c.pause().stop().destroy()
+    }
+
+    @Test fun privatePage() {
+        val a = Robolectric.buildActivity(HomeActivity::class.java).setup(); settle()
+        val mixed = Apps.all.mapIndexed { n, e -> if (n < 15) AppEntry(e.info, 10, Profile.PRIVATE, e.icon, "x") else e }
+        val d = Drawer(a.get(), { mixed }, null, { _, _ -> }, { _, _ -> }, {}, {}, {}, {})
+        val r = a.get().window.decorView
+        val root = all(r, Pager::class.java).single().parent as ViewGroup
+        root.addView(d, android.widget.FrameLayout.LayoutParams(-1, -1)); d.setBackgroundColor(Theme.scrim); d.setPadding(0, 52.dp, 0, 24.dp)
+        assertTrue(all(d, IconView::class.java).none { v -> mixed.take(15).any { it.label == v.contentDescription } })
+        d.select(Drawer.PRIVATE); settle(); shot(r, "7-private")
+        assertEquals(15, all(d, android.widget.GridView::class.java).single().adapter.count)
+        a.pause().stop().destroy()
     }
 
     @Test fun lookDark() { firstRun(); tour("dark") }

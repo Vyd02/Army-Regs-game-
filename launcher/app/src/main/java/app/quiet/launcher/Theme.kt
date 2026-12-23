@@ -37,16 +37,37 @@ object Theme {
     var onWall = Color.WHITE; private set
     val iconBg get() = container
     val iconFg get() = onContainer
-    /** Behind the app page, search and folders. Denser over a bright wallpaper. */
-    val scrim get() = surface.alpha(if (onWall == Color.WHITE) .80f else .95f)
+    /** A soft wash of the wallpaper's own color, so the picture still shows through. */
+    val scrim: Int get() {
+        val h = FloatArray(3); Color.colorToHSV(wall, h)
+        h[1] = h[1].coerceAtMost(.16f); h[2] = h[2].coerceIn(.22f, .43f)
+        return Color.HSVToColor(h).alpha(.80f)
+    }
     val face: Typeface get() = weight(400)
     val faceBold: Typeface get() = weight(600)
-    fun weight(w: Int): Typeface = Typeface.create(Typeface.create(Store.font, Typeface.NORMAL), w, false)
+    private var plex: List<Typeface> = emptyList()
+    private var display: Typeface? = null
+    private var wall = 0xFF5A6060.toInt()
+    /** Heavy geometric face for page titles. */
+    val title: Typeface get() = display?.takeIf { Store.font == "plex" } ?: weight(700)
+    fun weight(w: Int): Typeface = if (Store.font == "plex" && plex.isNotEmpty()) plex[if (w < 450) 0 else if (w < 550) 1 else 2]
+        else Typeface.create(Typeface.create(Store.font, Typeface.NORMAL), w, false)
 
     /** M3 "emphasized" easing: quick start, long soft landing. */
     val ease = PathInterpolator(.05f, .7f, .1f, 1f)
 
     fun palette(c: Context) {
+        if (plex.isEmpty()) {
+            plex = listOf(R.font.plex_regular, R.font.plex_medium, R.font.plex_semibold).map { c.resources.getFont(it) }
+            display = c.resources.getFont(R.font.montserrat_bold)
+        }
+        if (!Store.wallpaperAccent) {
+            accent = 0xFF2A8BFF.toInt(); accent2 = 0xFF8EC2FF.toInt(); onAccent = Color.WHITE
+            container = 0xFF31363D.toInt(); onContainer = Color.WHITE
+            surface = 0xFF17191D.toInt(); card = 0xFF22252A.toInt(); raised = 0xFF33373D.toInt()
+            text = Color.WHITE; dim = 0xFFB9BEC6.toInt()
+            return
+        }
         accent = c.getColor(android.R.color.system_accent1_200)
         accent2 = c.getColor(android.R.color.system_accent3_200)
         onAccent = c.getColor(android.R.color.system_accent1_800)
@@ -64,9 +85,10 @@ object Theme {
     /** Dark or light text on the wallpaper. Returns true if that changed. */
     fun update(c: WallpaperColors?): Boolean {
         if (c == null) return false
-        val before = onWall
+        val before = onWall to wall
+        wall = c.primaryColor.toArgb()
         onWall = if (c.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0) 0xFF15181A.toInt() else Color.WHITE
-        return before != onWall
+        return before != onWall to wall
     }
 }
 

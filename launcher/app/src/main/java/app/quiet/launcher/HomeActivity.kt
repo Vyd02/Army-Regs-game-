@@ -17,6 +17,7 @@ import android.content.pm.ShortcutInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
@@ -153,6 +154,11 @@ class HomeActivity : Activity() {
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
         Apps.onChange = {
             firstRun(); rebuild(); drawer?.refresh(); search?.refresh()
+            if (wantPrivate && Apps.all.any { it.profile == Profile.PRIVATE }) {
+                wantPrivate = false
+                if (drawer == null) openDrawer(false)
+                drawer?.select(Drawer.PRIVATE)
+            }
         }
         if (Apps.loaded) firstRun()
     }
@@ -196,6 +202,7 @@ class HomeActivity : Activity() {
     // region building the home screen
 
     private fun applySettings() {
+        Theme.palette(this)
         if (Store.secureWindow) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         shade.setBackgroundColor(Theme.scrim)
@@ -227,7 +234,7 @@ class HomeActivity : Activity() {
     private fun padPage(v: View) = v.setPadding(10.dp, insets.top + 12.dp, 10.dp, insets.bottom + (Store.iconSize + 56).dp)
     private fun padOverlays() {
         for (i in 0 until overlays.childCount) overlays.getChildAt(i).let {
-            if (it !is Resizer) it.setPadding(0, insets.top, 0, maxOf(insets.bottom, ime))
+            if (it !is Resizer && it !is Sheet) it.setPadding(0, insets.top, 0, maxOf(insets.bottom, ime))
         }
     }
 
@@ -305,7 +312,7 @@ class HomeActivity : Activity() {
         // Hidden apps never show through a folder preview.
         if (i.kind == Kind.FOLDER) v.folder(shown(i).mapNotNull(::iconOf), i.title, label, Theme.onWall,
             shown(i).sumOf { c -> Apps[c.key]?.let(Badges::of) ?: 0 })
-        else v.icon(iconOf(i), nameOf(i), label, Theme.onWall, Apps[i.key]?.let(Badges::of) ?: 0)
+        else v.icon(iconOf(i), nameOf(i), label, Theme.onWall, Apps[i.key]?.let(Badges::of) ?: 0, Apps[i.key]?.profile == Profile.PRIVATE)
     }
 
     private fun shown(folder: Item) = folder.children.filter { it.key !in Store.hidden }
@@ -406,7 +413,7 @@ class HomeActivity : Activity() {
             .setNegativeButton("Not now", null).show()
     }
 
-    private fun openSettings() = startActivity(Intent(this, SettingsActivity::class.java))
+    private fun openSettings(page: String? = null) = startActivity(Intent(this, SettingsActivity::class.java).putExtra("page", page))
 
     // endregion
     // region overlays
@@ -468,7 +475,8 @@ class HomeActivity : Activity() {
         overlays.removeView(v)
         if (v !is Resizer) {
             leaving.addView(v)
-            v.animate().alpha(0f).setDuration(if (wasFull) 200 else 120).setInterpolator(Theme.ease)
+            if (v is Sheet) v.card.animate().translationY(v.card.height.toFloat()).setDuration(220).setInterpolator(Theme.ease).start()
+            v.animate().alpha(0f).setDuration(if (wasFull || v is Sheet) 200 else 120).setInterpolator(Theme.ease)
                 .translationY(if (v is Drawer || v is SearchPanel) 72 * density else 0f)
                 .withEndAction { leaving.post { leaving.removeView(v) } }.start()
         }
@@ -493,19 +501,72 @@ class HomeActivity : Activity() {
             if (hidden) appMenu(a, null, null, v)
             else startDrag(Drag(Item(Kind.APP, a.key), null, a, v, true))
         }
-        drawer = Drawer(this, if (hidden) Apps::hidden else Apps::visible, if (hidden) "Hidden apps" else null,
-            open, hold, if (hidden) null else ::privateRow,
-            if (hidden) null else ({ closeAll(); openSearch() })) { drawer?.let(::close) }
+        drawer = Drawer(this, if (hidden) Apps::hidden else Apps::visible, if (hidden) "Hidden apps" else null, open, hold,
+            search = { closeAll(); openSearch() },
+            store = { if (!Apps.openStore(this, it)) toast("Couldn't open the app store") },
+            more = ::appPageSheet) { drawer?.let(::close) }
         show(drawer!!, pulled = pulled)
     }
 
-    private fun privateRow(): Pair<String, () -> Unit>? {
-        val u = Apps.privateSpace() ?: return null
-        val locked = Apps.um.isQuietModeEnabled(u)
-        return (if (locked) "Unlock Private Space" else "Lock Private Space") to {
-            try { Apps.um.requestQuietModeEnabled(!locked, u) } catch (_: Exception) { toast("Set Quiet as your default home app first") }
-            Apps.reload(600)
+    private var wantPrivate = false
+
+    /** Private Space: unlock it through Android if needed, then show its page. */
+    private fun openPrivate() {
+        val u = Apps.privateSpace() ?: return toast(if (android.os.Build.VERSION.SDK_INT < 35) "Private Space needs Android 15" else "Set up Private Space in Android settings, and make Quiet your default home app")
+        if (!Apps.um.isQuietModeEnabled(u)) {
+            if (Apps.all.any { it.profile == Profile.PRIVATE }) drawer?.select(Drawer.PRIVATE) else { wantPrivate = true; Apps.reload() }
+            return
         }
+        wantPrivate = true
+        try { Apps.um.requestQuietModeEnabled(false, u) } catch (_: Exception) { wantPrivate = false; toast("Set Quiet as your default home app first") }
+    }
+
+    private fun lockPrivate() {
+        val u = Apps.privateSpace() ?: return
+        try { Apps.um.requestQuietModeEnabled(true, u) } catch (_: Exception) { toast("Set Quiet as your default home app first") }
+        Apps.reload(600)
+    }
+
+    private fun appPageSheet() {
+        if (drawer?.cat == Drawer.PRIVATE) {
+            sheet("Private space", listOf(Quick("Add app", R.drawable.g_plusapps) { if (!Apps.openStore(this, true)) toast("Couldn't open the app store") },
+                Quick("Lock now", R.drawable.g_lock) { lockPrivate() }), listOf(Line("Hidden apps", R.drawable.g_eyeoff) { hiddenPage() }), "App page")
+            return
+        }
+        val rows = mutableListOf(
+            Line("Category bar", R.drawable.g_bar, { Store.categoriesOn }) { Store.categoriesOn = !Store.categoriesOn; drawer?.refresh() },
+            Line("Show all apps in the bar", R.drawable.g_apps, { Store.allTab }) { Store.allTab = !Store.allTab; drawer?.refresh() },
+            Line("Sorting", R.drawable.g_sort) {
+                val o = listOf("A to Z", "Most used", "Newest")
+                AlertDialog.Builder(this).setTitle("Sorting").setSingleChoiceItems(o.toTypedArray(), o.indexOf(Store.sort)) { d, n ->
+                    Store.sort = o[n]; if (n == 1 && !Store.countLaunches) toast("Turn on “Count app launches” in Privacy for this to work")
+                    Apps.reload(); d.dismiss()
+                }.show()
+            },
+            Line("Private space", R.drawable.g_eye) { openPrivate() },
+            Line("Hidden apps", R.drawable.g_eyeoff) { hiddenPage() },
+        )
+        val quick = mutableListOf(Quick("Add category", R.drawable.g_plusapps) { ask("New category", "") { if (it.isNotBlank()) fillCategory(it) } })
+        drawer?.cat?.takeIf { it != Drawer.ALL && it != "Work" }?.let { c -> quick += Quick("Edit $c", R.drawable.g_pencil) { fillCategory(c) } }
+        quick += Quick("Search", R.drawable.g_search) { closeAll(); openSearch() }
+        sheet("App page", quick, rows, "App page")
+    }
+
+    private fun hiddenPage() = authenticate("Show hidden apps") { closeAll(); openDrawer(true) }
+
+    /** Tick the apps that belong in [name]. */
+    private fun fillCategory(name: String) {
+        val apps = Apps.visible().filter { it.profile == Profile.MAIN }.sortedBy { it.label.lowercase() }
+        val on = BooleanArray(apps.size) { apps[it].category == name }
+        AlertDialog.Builder(this).setTitle(name).setMultiChoiceItems(apps.map { it.label }.toTypedArray(), on) { _, n, v -> on[n] = v }
+            .setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
+                apps.forEachIndexed { n, a ->
+                    // Unticking sends an app back to its automatic category, or to Utilities if that is this one.
+                    if (on[n] && a.category != name) Store.setCategory(a.key, name)
+                    else if (!on[n] && a.category == name) Store.setCategory(a.key, if (a.autoCategory == name) "Utilities" else null)
+                }
+                drawer?.refresh(); drawer?.let { d -> if (on.any { it }) d.select(name) }
+            }.show()
     }
 
     private fun openSearch() {
@@ -539,7 +600,7 @@ class HomeActivity : Activity() {
         for (c in shown(f)) {
             if (c.kind == Kind.APP && Apps[c.key] == null) continue
             g.addView(IconView(this).apply {
-                icon(iconOf(c), nameOf(c), true, Theme.text, Apps[c.key]?.let(Badges::of) ?: 0)
+                icon(iconOf(c), nameOf(c), true, Theme.text, Apps[c.key]?.let(Badges::of) ?: 0, Apps[c.key]?.profile == Profile.PRIVATE)
                 setOnClickListener { activate(c, this) }
                 setOnLongClickListener { startDrag(Drag(c, f, Apps[c.key], this, false)); true }
             }, GridLayout.LayoutParams().apply { width = w; height = (Store.iconSize + 40).dp })
@@ -618,14 +679,84 @@ class HomeActivity : Activity() {
         }
     }
 
-    private fun homeMenu(x: Float, y: Float) = menu("", Rect(x.toInt(), y.toInt(), x.toInt(), y.toInt()), listOf(
-        Row("Add widget", R.drawable.g_widget) { pickWidget() },
-        Row("Add clock", R.drawable.g_clock) { layout.placeAnywhere(Item(Kind.CLOCK, w = cols, h = 2), pager.page, cols, rows); save() },
-        Row("Add search bar", R.drawable.g_search) { layout.placeAnywhere(Item(Kind.SEARCH, w = cols), pager.page, cols, rows); save() },
-        Row("App page", R.drawable.g_apps) { openDrawer(false) },
-        Row("Wallpaper", R.drawable.g_image) { tryStart(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")); Unit },
-        Row("Launcher settings", R.drawable.g_gear) { openSettings() },
-    ))
+    @Suppress("UNUSED_PARAMETER")
+    private fun homeMenu(x: Float, y: Float) = sheet("Home screen", listOf(
+        Quick("Add widget", R.drawable.g_widget) { pickWidget() },
+        Quick("Add clock", R.drawable.g_clock) { layout.placeAnywhere(Item(Kind.CLOCK, w = cols, h = 2), pager.page, cols, rows); save() },
+        Quick("Add search", R.drawable.g_search) { layout.placeAnywhere(Item(Kind.SEARCH, w = cols), pager.page, cols, rows); save() },
+    ), listOf(
+        Line("App names", R.drawable.g_tag, { Store.labelsHome }) { Store.labelsHome = !Store.labelsHome; rebuild() },
+        Line("Wallpaper", R.drawable.g_image) { tryStart(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")) },
+        Line("App page", R.drawable.g_apps) { openDrawer(false) },
+        Line("Gestures", R.drawable.g_gesture) { openSettings("Gestures") },
+    ), null)
+
+    private class Quick(val label: String, val icon: Int, val act: () -> Unit)
+    private class Line(val label: String, val icon: Int, val on: (() -> Boolean)? = null, val act: () -> Unit)
+    private class Sheet(c: Activity) : FrameLayout(c) { lateinit var card: View }
+
+    /** Bottom sheet: quick actions across the top, then settings that apply right behind it. */
+    private fun sheet(title: String, quick: List<Quick>, lines: List<Line>, settings: String?) {
+        val outer = Sheet(this).apply { setBackgroundColor(0x80000000.toInt()) }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; isClickable = true
+            background = GradientDrawable().apply { setColor(Theme.card); val r = 26 * density; cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) }
+            setPadding(0, 18.dp, 0, insets.bottom + 10.dp)
+        }
+        col.addView(text("Show all settings", 16f, Color.WHITE).apply {
+            typeface = Theme.weight(500); gravity = Gravity.CENTER_VERTICAL; setPadding(16.dp, 0, 20.dp, 0)
+            setCompoundDrawables(glyph(R.drawable.g_up, Color.WHITE, 22), null, null, null); compoundDrawablePadding = 10.dp
+            background = ripple(0xF20A0B0D.toInt(), 99); setOnClickListener { close(outer); openSettings(settings) }
+        }, LinearLayout.LayoutParams(-2, 40.dp).apply { bottomMargin = 16.dp })
+        col.addView(card, LinearLayout.LayoutParams(-1, -2))
+        card.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(25.dp, 0, 16.dp, 0)
+            addView(text(title, 19f).apply { typeface = Theme.title }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(ImageView(context).apply {
+                fun bind() {
+                    setImageDrawable(glyph(if (Store.layoutLocked) R.drawable.g_lock else R.drawable.g_unlock, Color.WHITE))
+                    contentDescription = if (Store.layoutLocked) "Unlock layout" else "Lock layout"
+                }
+                bind(); scaleType = ImageView.ScaleType.CENTER; background = ripple(Theme.raised, 99)
+                setOnClickListener {
+                    Store.layoutLocked = !Store.layoutLocked; bind()
+                    toast(if (Store.layoutLocked) "Layout locked. Icons and widgets can't be moved" else "Layout unlocked")
+                }
+            }, LinearLayout.LayoutParams(38.dp, 38.dp))
+        })
+        card.addView(LinearLayout(this).apply {
+            setPadding(12.dp, 16.dp, 12.dp, 20.dp)
+            for (q in quick) addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(10.dp, 8.dp, 10.dp, 8.dp); minimumWidth = 84.dp
+                background = ripple(0, 16)
+                addView(ImageView(context).apply { setImageDrawable(glyph(q.icon, Theme.accent)) }, LinearLayout.LayoutParams(26.dp, 26.dp))
+                addView(text(q.label, 13f, Theme.dim).apply { typeface = Theme.weight(500); setPadding(0, 8.dp, 0, 0) }, LinearLayout.LayoutParams(-2, -2))
+                setOnClickListener { close(outer); q.act() }
+            })
+        })
+        card.addView(View(this).apply { setBackgroundColor(Color.WHITE.alpha(.12f)) }, LinearLayout.LayoutParams(-1, 1.dp).apply { setMargins(24.dp, 0, 24.dp, 14.dp) })
+        for (l in lines) card.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(24.dp, 0, 20.dp, 0); background = ripple(0, 0)
+            addView(ImageView(context).apply { setImageDrawable(glyph(l.icon, Color.WHITE)) }, LinearLayout.LayoutParams(24.dp, 24.dp).apply { marginEnd = 24.dp })
+            addView(text(l.label, 16.5f, Color.WHITE).apply { typeface = Theme.weight(500) }, LinearLayout.LayoutParams(0, -2, 1f))
+            val state = l.on
+            if (state != null) addView(Toggle(context, state()))
+            setOnClickListener {
+                l.act()
+                if (state == null) close(outer)
+                else { removeViewAt(childCount - 1); addView(Toggle(context, state())); stateDescription = if (state()) "On" else "Off" }
+            }
+        }, LinearLayout.LayoutParams(-1, 56.dp))
+        outer.card = col
+        outer.addView(ScrollView(this).apply { isFillViewport = false; isVerticalScrollBarEnabled = false; addView(col) },
+            FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { topMargin = insets.top })
+        outer.setOnClickListener { close(outer) }
+        show(outer, false)
+        outer.alpha = 0f; outer.animate().alpha(1f).setDuration(200).start()
+        col.translationY = 420 * density
+        col.animate().translationY(0f).setDuration(460).setInterpolator(Theme.ease).start()
+    }
 
     private fun rectOf(v: View) = Rect().also { r ->
         val a = IntArray(2); v.getLocationInWindow(a); r.set(a[0], a[1], a[0] + v.width, a[1] + v.height)
@@ -762,7 +893,7 @@ class HomeActivity : Activity() {
     private fun dragTo(d: Drag, x: Float, y: Float) {
         if (d.x0 < 0) { d.x0 = x; d.y0 = y; return }
         if (!d.moved) {
-            if (hypot(x - d.x0, y - d.y0) < 20.dp) return
+            if (hypot(x - d.x0, y - d.y0) < 20.dp || Store.layoutLocked) return
             d.moved = true
             // The shadow is centered on the finger.
             grabX = 0f; grabY = 0f

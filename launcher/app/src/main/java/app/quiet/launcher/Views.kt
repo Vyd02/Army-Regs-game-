@@ -38,10 +38,13 @@ class IconView(c: Context) : View(c) {
     private var label = ""
     private var shown = true
     private var badge = 0
+    private var shield = false
+    private val shieldIcon by lazy { context.getDrawable(R.drawable.g_private_badge)!! }
     private val pic = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    private val glass = Glass(19.dp.toFloat(), .2f)
+    private val round = Store.iconShape == "Circle"
+    private val glass = Glass(if (round) 99.dp.toFloat() else 19.dp.toFloat(), .2f)
     private val iconPx get() = Store.iconSize.dp
 
     init {
@@ -49,14 +52,16 @@ class IconView(c: Context) : View(c) {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
-    fun icon(b: Bitmap?, text: String, showLabel: Boolean, color: Int, count: Int = 0) =
+    fun icon(b: Bitmap?, text: String, showLabel: Boolean, color: Int, count: Int = 0, private: Boolean = false) {
+        shield = private
         bind(b, emptyList(), false, text, showLabel, color, count)
+    }
     fun folder(icons: List<Bitmap>, text: String, showLabel: Boolean, color: Int, count: Int) =
         bind(null, icons.take(4), true, text, showLabel, color, count)
 
     private fun bind(b: Bitmap?, m: List<Bitmap>, f: Boolean, text: String, showLabel: Boolean, color: Int, count: Int) {
         bmp = b; minis = m; folder = f; label = text; shown = showLabel; badge = count
-        tp.color = color; tp.typeface = Theme.weight(500); tp.textSize = 12 * resources.displayMetrics.scaledDensity
+        tp.color = color; tp.typeface = Theme.weight(500); tp.textSize = 12.5f * resources.displayMetrics.scaledDensity
         if (color == Color.WHITE) tp.setShadowLayer(8f, 0f, 1.5f, 0x66000000) else tp.clearShadowLayer()
         contentDescription = when {
             count > 0 -> "$text, $count notifications"
@@ -67,7 +72,7 @@ class IconView(c: Context) : View(c) {
     }
 
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w),
-        if (MeasureSpec.getMode(h) == MeasureSpec.EXACTLY) MeasureSpec.getSize(h) else iconPx + (if (shown) 42.dp else 22.dp))
+        if (MeasureSpec.getMode(h) == MeasureSpec.EXACTLY) MeasureSpec.getSize(h) else height(shown))
 
     override fun setPressed(p: Boolean) {
         super.setPressed(p)
@@ -78,19 +83,25 @@ class IconView(c: Context) : View(c) {
 
     override fun onDraw(c: Canvas) {
         val s = iconPx.coerceAtMost(minOf(width, height)).toFloat()
-        val textH = if (shown) tp.textSize * 1.9f else 0f
+        val textH = if (shown) tp.textSize * 2.2f else 0f
         val left = (width - s) / 2
         val top = ((height - s - textH) / 2).coerceAtLeast(0f)
         if (folder) {
             glass.setBounds(left.toInt(), top.toInt(), (left + s).toInt(), (top + s).toInt())
             glass.draw(c)
-            val m = s * .34f; val gap = s * .08f; val o = (s - 2 * m - gap) / 2
+            val m = s * if (round) .28f else .34f; val gap = s * if (round) .06f else .08f; val o = (s - 2 * m - gap) / 2
             minis.forEachIndexed { i, b ->
                 val x = left + o + (i % 2) * (m + gap); val y = top + o + (i / 2) * (m + gap)
                 c.drawBitmap(b, null, room(x, y, m), pic)
             }
         } else bmp?.let { c.drawBitmap(it, null, room(left, top, s), pic) }
 
+        if (shield) {
+            // Private Space apps carry a small shield, wherever they appear.
+            val k = s / 62f; val x = left + s - 12 * k; val y = top + s - 11 * k
+            dot.color = Color.WHITE; c.drawCircle(x, y, 13 * k, dot)
+            val h = (8 * k).toInt(); shieldIcon.setBounds(x.toInt() - h, y.toInt() - h, x.toInt() + h, y.toInt() + h); shieldIcon.draw(c)
+        }
         if (badge > 0) {
             val number = Store.badgeNumbers
             val r = if (number) 9.dp.toFloat() else 6.dp.toFloat()
@@ -103,9 +114,11 @@ class IconView(c: Context) : View(c) {
         }
         if (shown) {
             val t = TextUtils.ellipsize(label, tp, width - 6.dp.toFloat(), TextUtils.TruncateAt.END)
-            c.drawText(t, 0, t.length, width / 2f, top + s + tp.textSize * 1.55f, tp)
+            c.drawText(t, 0, t.length, width / 2f, top + s + tp.textSize * 1.7f, tp)
         }
     }
+
+    companion object { fun height(labels: Boolean) = Store.iconSize.dp + if (labels) 42.dp else 16.dp }
 }
 
 /** Built-in clock: date, time, then next alarm and battery. Needs no permission. */
@@ -464,7 +477,7 @@ class PageDots(c: Context) : View(c) {
 @SuppressLint("ViewConstructor")
 class Toggle(c: Context, private val on: Boolean) : View(c) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(52.dp, 32.dp)
+    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(42.dp, 25.dp)
     override fun onDraw(c: Canvas) {
         val h = height.toFloat(); val w = width.toFloat(); val line = 2 * density
         p.style = if (on) Paint.Style.FILL else Paint.Style.STROKE
@@ -472,7 +485,7 @@ class Toggle(c: Context, private val on: Boolean) : View(c) {
         val i = if (on) 0f else line / 2
         c.drawRoundRect(i, i, w - i, h - i, h / 2, h / 2, p)
         p.style = Paint.Style.FILL; p.color = if (on) Theme.onAccent else Theme.dim
-        c.drawCircle(if (on) w - h / 2 else h / 2, h / 2, (if (on) 12 else 8) * density, p)
+        c.drawCircle(if (on) w - h / 2 else h / 2, h / 2, (if (on) 9.5f else 6.5f) * density, p)
     }
 }
 

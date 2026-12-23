@@ -41,7 +41,7 @@ class SettingsActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         Theme.palette(this)
-        page = b?.getString("page")
+        page = if (b != null) b.getString("page") else intent.getStringExtra("page")?.takeIf { p -> PAGES.any { it.first == p } }
         window.setDecorFitsSystemWindows(false)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll = ScrollView(this).apply { addView(list); setBackgroundColor(Theme.surface); clipToPadding = false; isVerticalScrollBarEnabled = false }
@@ -77,8 +77,8 @@ class SettingsActivity : Activity() {
             setImageDrawable(glyph(R.drawable.g_back, Theme.text)); scaleType = android.widget.ImageView.ScaleType.CENTER
             background = ripple(Theme.card, 99); contentDescription = "Back"; setOnClickListener { open(null) }
         }, LinearLayout.LayoutParams(48.dp, 48.dp).apply { setMargins(16.dp, 12.dp, 0, 0) })
-        list.addView(text(page ?: "Quiet", 38f).apply {
-            typeface = Theme.weight(500); isAccessibilityHeading = true
+        list.addView(text(page ?: "Quiet", 32f).apply {
+            typeface = Theme.title; isAccessibilityHeading = true
             setPadding(26.dp, if (page == null) 72.dp else 28.dp, 26.dp, if (page == null) 2.dp else 20.dp)
         })
         if (page == null) {
@@ -115,18 +115,20 @@ class SettingsActivity : Activity() {
         number("Rows", Store::rows, 5..12, ::refit)
         number("Dock icons", Store::dockColumns, 3..7, ::refit)
         toggle("App names", null, Store::labelsHome)
+        toggle("Lock layout", "Stops icons and widgets from being moved", Store::layoutLocked)
         toggle("Hide status bar", null, Store::immersive)
 
             }
             "Look" -> {
-        number("Icon size", Store::iconSize, 40..72, ::reloadIcons, 4)
+        number("Icon size", Store::iconSize, 42..74, ::reloadIcons, 4)
         choice("Icon shape", Store::iconShape, Icons.SHAPES, ::reloadIcons)
         val packs = Icons.packs(this)
         row("Icon pack", packs.firstOrNull { it.first == Store.iconPack }?.second ?: "None") {
             pick("Icon pack", listOf("None") + packs.map { it.second }) { n -> Store.iconPack = if (n == 0) "" else packs[n - 1].first; reloadIcons() }
         }
         toggle("Themed icons", "Colors icons from your wallpaper, where the app supports it", Store::themedIcons, ::reloadIcons)
-        choice("Font", Store::font, listOf("google-sans", "sans-serif", "sans-serif-condensed", "serif", "monospace", "casual"))
+        choice("Font", Store::font, listOf("plex", "google-sans", "sans-serif", "sans-serif-condensed", "serif", "monospace", "casual"))
+        toggle("Wallpaper colors", "Buttons and menus use your wallpaper's colors instead of blue", Store::wallpaperAccent) { Theme.palette(this) }
         toggle("Edge light", "A fine lit edge on the dock and search bar", Store::edgeLight)
         toggle("Blur", "Behind the app page, search and folders", Store::blur)
 
@@ -134,7 +136,8 @@ class SettingsActivity : Activity() {
             "App page" -> {
         number("Columns", Store::drawerColumns, 3..7)
         toggle("App names", null, Store::labelsDrawer)
-        toggle("Categories", null, Store::categoriesOn)
+        toggle("Category bar", null, Store::categoriesOn)
+        toggle("Show all apps in the bar", null, Store::allTab)
         choice("Sort", Store::sort, listOf("A to Z", "Most used", "Newest")) {
             if (Store.sort == "Most used" && !Store.countLaunches) toast("Turn on “Count app launches” for this to work")
             Apps.reload()
@@ -258,7 +261,7 @@ class SettingsActivity : Activity() {
     private fun choice(title: String, p: KMutableProperty0<String>, options: List<String>, after: () -> Unit = {}) =
         row(title, nice(p.get())) { pick(title, options.map(::nice)) { p.set(options[it]); after() } }
 
-    private fun nice(v: String) = mapOf("google-sans" to "Google Sans", "sans-serif" to "Roboto", "sans-serif-condensed" to "Roboto Condensed",
+    private fun nice(v: String) = mapOf("plex" to "Plex and Montserrat", "google-sans" to "Google Sans", "sans-serif" to "Roboto", "sans-serif-condensed" to "Roboto Condensed",
         "serif" to "Serif", "monospace" to "Monospace", "casual" to "Casual")[v] ?: v
 
     private fun pick(title: String, options: List<String>, done: (Int) -> Unit) {
