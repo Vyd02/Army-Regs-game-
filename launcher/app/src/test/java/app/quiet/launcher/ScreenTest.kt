@@ -230,6 +230,55 @@ class ScreenTest {
         c.pause().stop().destroy()
     }
 
+    /** A made-up backup with the same tables as a real one. */
+    private fun fakeBackup(): ByteArray {
+        val f = File.createTempFile("smart", ".db")
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f, null).use { d ->
+            for (q in listOf(
+                "CREATE TABLE HomeItem(id INTEGER, idLaunchable INTEGER, idWidget INTEGER, screen INTEGER, cellX REAL, cellY REAL, spanX REAL, spanY REAL)",
+                "CREATE TABLE Widget(id INTEGER, parentId INTEGER, provider TEXT)", "CREATE TABLE Launchable(id INTEGER, idParentFolderLaunchable INTEGER, position INTEGER)",
+                "CREATE TABLE Action(idLaunchable INTEGER, actionId INTEGER, intentUri TEXT, userId INTEGER, label TEXT, deepShortcutId TEXT)",
+                "CREATE TABLE Category(id TEXT, customLabel TEXT)", "CREATE TABLE DrawerItem(packageName TEXT, activityName TEXT, userId INTEGER, categoryId TEXT, hidden INTEGER)",
+                "INSERT INTO Widget VALUES(1,NULL,'ginlemon.flowerfree/ginlemon.flower.viewWidget.ClockWidget'),(2,NULL,'x/x.SearchBarPlaceholder'),(3,NULL,'com.other/.W')",
+                "INSERT INTO HomeItem VALUES(1,NULL,1,5,0,0,4,3),(2,NULL,2,5,0,8,4,1),(3,1,NULL,5,0,7,1,1),(4,2,NULL,5,1,7,1,1),(5,3,NULL,5,2,7,1,1),(6,4,NULL,6,0,0,1,1),(7,NULL,3,6,1,1,2,2)",
+                "INSERT INTO Launchable VALUES(1,NULL,-1),(2,NULL,-1),(3,NULL,-1),(4,NULL,-1),(5,4,0),(6,4,1)",
+                "INSERT INTO Action VALUES(1,1,'#Intent;component=com.test.phone/Main;end',0,'Phone',NULL),(2,1,'#Intent;component=com.test.maps/.Renamed;end',0,'Maps',NULL)," +
+                    "(3,1,'#Intent;component=com.gone/.M;end',0,'Gone',NULL),(5,1,'#Intent;component=com.test.signal/Main;end',0,'Signal',NULL),(6,1,'#Intent;component=com.test.reddit/Main;end',0,'Reddit',NULL)",
+                "INSERT INTO Category VALUES('phone',NULL),('utility','Tools')",
+                "INSERT INTO DrawerItem VALUES('com.test.chess','Main',0,'utility',0),('com.test.phone','Main',0,'phone',0),('com.test.keep','Main',0,'phone',1),('com.p','M',10,'phone',1)",
+            )) d.execSQL(q)
+        }
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { z ->
+            fun add(n: String, b: ByteArray) { z.putNextEntry(java.util.zip.ZipEntry(n)); z.write(b); z.closeEntry() }
+            add("databases/contact", ByteArray(10)); add("databases/ginlemon.flower.db", f.readBytes())
+            add("shared_prefs/ginlemon.flowerfree.xml", ("<map><string name=\"last_position\">1;2</string><string name=\"launcher_profile_#0\">" +
+                "{&quot;gridUserSettings&quot;:{&quot;columns&quot;:4,&quot;rows&quot;:9,&quot;hasLabel&quot;:false},&quot;drawerSettings&quot;:{&quot;portraitColumns&quot;:3,&quot;hasLabel&quot;:true}}</string></map>").toByteArray())
+        }
+        f.delete()
+        return out.toByteArray()
+    }
+
+    @Test fun smartLauncherImport() {
+        val ctx = RuntimeEnvironment.getApplication()
+        fun find(n: String) = Apps.all.first { it.label == n }.key
+        Store.columns = 5; Store.keepUndo()
+        val r = SmartImport.read(ctx, fakeBackup().inputStream())
+        assertTrue(ctx.cacheDir.list()!!.none { "slbk" in it })
+        r.apply()
+        val l = Store.layout
+        assertEquals(listOf(4, 9, 3), listOf(Store.columns, Store.rows, Store.drawerColumns)); assertTrue(!Store.labelsHome && !Store.dockOn)
+        assertEquals(listOf(4, 3), l.at(0, 0, 0)!!.let { assertEquals(Kind.CLOCK, it.kind); listOf(it.w, it.h) })
+        assertEquals(Kind.SEARCH, l.at(0, 2, 8)!!.kind)
+        assertEquals(find("Phone"), l.at(0, 0, 7)!!.key); assertEquals(find("Maps"), l.at(0, 1, 7)!!.key)
+        assertEquals(listOf(find("Signal"), find("Reddit")), l.at(1, 0, 0)!!.children.map { it.key })
+        assertEquals("Tools", Store.category(find("Chess"))); assertTrue(find("Keep") in Store.hidden)
+        assertEquals("${r.skipped}", 3, r.skipped.size)
+        assertTrue(runCatching { SmartImport.read(ctx, "junk".byteInputStream()) }.isFailure)
+        Store.undo { true }
+        assertEquals(5, Store.columns); assertTrue(Store.dockOn && find("Keep") !in Store.hidden && !Store.canUndo)
+    }
+
     @Test fun privatePage() {
         val a = Robolectric.buildActivity(HomeActivity::class.java).setup(); settle()
         val mixed = Apps.all.mapIndexed { n, e -> if (n < 15) AppEntry(e.info, 10, Profile.PRIVATE, e.icon, "x") else e }
@@ -292,11 +341,11 @@ class ScreenTest {
     }
 }
 
-private object Fake {
-    fun add(la: org.robolectric.shadows.ShadowLauncherApps, label: String, icon: Bitmap) {
+internal object Fake {
+    fun add(la: org.robolectric.shadows.ShadowLauncherApps, label: String, icon: Bitmap,
+            cn: ComponentName = ComponentName("com.test." + label.lowercase().replace(" ", ""), "Main")) {
         val info = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).let {
-            val cn = ComponentName("com.test." + label.lowercase().replace(" ", ""), "Main")
-            val ai = ActivityInfo().apply { packageName = cn.packageName; name = "Main"; applicationInfo = ApplicationInfo().apply { packageName = cn.packageName } }
+            val ai = ActivityInfo().apply { packageName = cn.packageName; name = cn.className; applicationInfo = ApplicationInfo().apply { packageName = cn.packageName } }
             org.mockito.Mockito.mock(LauncherActivityInfo::class.java).also { m ->
                 org.mockito.Mockito.`when`(m.componentName).thenReturn(cn)
                 org.mockito.Mockito.`when`(m.user).thenReturn(Process.myUserHandle())

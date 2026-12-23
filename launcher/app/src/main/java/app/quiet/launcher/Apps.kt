@@ -208,6 +208,12 @@ object Apps {
         return query(pkg, user, listOf(id), LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED).firstOrNull()
     }
 
+    fun pin(key: String) {
+        val (pkg, serial, id) = key.split("|", limit = 3)
+        val user = um.getUserForSerialNumber(serial.toLong()) ?: return
+        la.pinShortcuts(pkg, query(pkg, user, null, LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED).map { it.id } + id, user)
+    }
+
     fun unpin(key: String) {
         val (pkg, serial, id) = key.split("|", limit = 3)
         val user = um.getUserForSerialNumber(serial.toLong()) ?: return

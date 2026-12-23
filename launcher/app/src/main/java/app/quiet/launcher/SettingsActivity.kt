@@ -111,9 +111,10 @@ class SettingsActivity : Activity() {
         group()
         when (p) {
             "Home screen" -> {
-        number("Columns", Store::columns, 4..8, ::refit)
-        number("Rows", Store::rows, 5..12, ::refit)
-        number("Dock icons", Store::dockColumns, 3..7, ::refit)
+        number("Columns", Store::columns, 3..8, ::refit)
+        number("Rows", Store::rows, 4..12, ::refit)
+        toggle("Dock", null, Store::dockOn)
+        if (Store.dockOn) number("Dock icons", Store::dockColumns, 3..7, ::refit)
         toggle("App names", null, Store::labelsHome)
         toggle("Lock layout", "Stops icons and widgets from being moved", Store::layoutLocked)
         toggle("Hide status bar", null, Store::immersive)
@@ -183,6 +184,20 @@ class SettingsActivity : Activity() {
 
             }
             "Backup" -> {
+        row("Import from Smart Launcher", "Choose a .slbk backup. Moves your home screen, categories and hidden apps") {
+            authenticate("Import setup") {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 5)
+            }
+        }
+        if (Store.canUndo) row("Undo last import", "Go back to the setup you had before") {
+            authenticate("Undo import") {
+                val awm = AppWidgetManager.getInstance(this)
+                try { Store.undo { awm.getAppWidgetInfo(it) != null }; Apps.reload(); toast("Your earlier setup is back") }
+                catch (_: Exception) { toast("Couldn't undo the import") }
+                build()
+            }
+        }
+        group()
         row("Save backup", "An unencrypted file, including your hidden app list") {
             authenticate("Save backup") {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -215,10 +230,27 @@ class SettingsActivity : Activity() {
         if (r.firstOrNull() != PackageManager.PERMISSION_GRANTED) { Store.searchContacts = false; build() }
     }
 
+    private fun smartImport(uri: Uri) {
+        if (!Apps.loaded) { toast("Still loading your apps. Try again in a moment"); return }
+        Apps.io.execute {
+            val r = runCatching { SmartImport.read(this, contentResolver.openInputStream(uri)!!) }
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                val found = r.getOrNull() ?: return@runOnUiThread toast("Couldn't read that as a Smart Launcher backup")
+                AlertDialog.Builder(this).setTitle("Import this setup?")
+                    .setMessage("Found " + found.summary() + "\n\nThis replaces your Quiet home screen. You can undo it here afterwards.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Import") { _, _ -> Store.keepUndo(); found.apply(); Apps.reload(); build(); toast("Imported. Go home to see it") }
+                    .show()
+            }
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(req: Int, result: Int, data: Intent?) {
         val uri: Uri = data?.data ?: return
         if (result != RESULT_OK) return
+        if (req == 5) return smartImport(uri)
         try {
             if (req == 3) { contentResolver.openOutputStream(uri, "wt")!!.use { it.write(Store.export().toByteArray()) }; toast("Backup saved") }
             if (req == 4) {

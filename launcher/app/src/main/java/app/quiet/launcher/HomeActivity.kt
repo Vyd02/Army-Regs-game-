@@ -224,14 +224,15 @@ class HomeActivity : Activity() {
             bottomMargin = insets.bottom + 4.dp; leftMargin = 14.dp; rightMargin = 14.dp
             height = (Store.iconSize + 32).dp
         }
-        (dots.layoutParams as FrameLayout.LayoutParams).bottomMargin = insets.bottom + (Store.iconSize + 38).dp
+        dock.visibility = if (Store.dockOn) View.VISIBLE else View.GONE
+        (dots.layoutParams as FrameLayout.LayoutParams).bottomMargin = insets.bottom + if (Store.dockOn) (Store.iconSize + 38).dp else 0
         dock.requestLayout(); dots.requestLayout()
         for (i in 0 until pager.childCount) padPage(pager.getChildAt(i))
         dropBar.setPadding(12.dp, insets.top + 8.dp, 12.dp, 8.dp)
         padOverlays()
     }
 
-    private fun padPage(v: View) = v.setPadding(10.dp, insets.top + 12.dp, 10.dp, insets.bottom + (Store.iconSize + 56).dp)
+    private fun padPage(v: View) = v.setPadding(10.dp, insets.top + 12.dp, 10.dp, insets.bottom + if (Store.dockOn) (Store.iconSize + 56).dp else 18.dp)
     private fun padOverlays() {
         for (i in 0 until overlays.childCount) overlays.getChildAt(i).let {
             if (it !is Resizer && it !is Sheet) it.setPadding(0, insets.top, 0, maxOf(insets.bottom, ime))
@@ -342,7 +343,7 @@ class HomeActivity : Activity() {
             setPadding(4.dp, 4.dp, 4.dp, 4.dp)
             val dm = resources.displayMetrics
             val w = (dm.widthPixels - 16.dp) / cols * frame.w / dm.density - 8
-            val h = (dm.heightPixels - insets.top - insets.bottom - (Store.iconSize + 64).dp) / rows * frame.h / dm.density - 8
+            val h = (dm.heightPixels - insets.top - insets.bottom - if (Store.dockOn) (Store.iconSize + 64).dp else 30.dp) / rows * frame.h / dm.density - 8
             updateAppWidgetSize(Bundle(), listOf(SizeF(w.coerceAtLeast(40f), h.coerceAtLeast(40f))))
         }
     }
@@ -924,7 +925,7 @@ class HomeActivity : Activity() {
 
     /** Works out where a drop at (x, y) would go: onto an item, or into the nearest free cells. */
     private fun target(d: Drag, x: Float, y: Float): Target? {
-        val inDock = y >= dock.top && !d.item.isWidgetLike && d.item.kind != Kind.STACK
+        val inDock = Store.dockOn && y >= dock.top && !d.item.isWidgetLike && d.item.kind != Kind.STACK
         val g = if (inDock) dock else pager.getChildAt(pager.page) as? CellGrid ?: return null
         val p = if (inDock) Item.DOCK else pager.page
         val gx = x - (if (inDock) dock.left else 0) - g.paddingLeft; val gy = y - (if (inDock) dock.top else 0) - g.paddingTop

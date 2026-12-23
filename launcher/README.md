@@ -14,6 +14,10 @@ A private home screen for the Pixel 9 Pro (Android 14 and newer). Plain Kotlin o
 
 Limits worth knowing: an app lock applies only when the app is opened from this launcher, not from a notification, recents or another app. Hidden apps are still listed in Android's own settings. Widgets belong to other apps and use those apps' own network access. Web, Play Store and map searches hand your text to the app you tap.
 
+## Moving from Smart Launcher
+
+Quiet Settings, Backup, **Import from Smart Launcher** reads a `.slbk` backup on the phone: home grid, apps, folders, clock, search bar, categories and hidden apps. Other apps' widgets and pinned web shortcuts have to be added again, because Android ties them to the launcher that placed them. The import can be undone from the same page. A `.slbk` file also contains private data such as the last weather location, so don't share it publicly.
+
 ## Fonts
 
 IBM Plex Sans and Montserrat are bundled under the SIL Open Font License. The license texts are in `app/src/main/assets/licenses`.

@@ -209,6 +209,7 @@ object Store {
     var firstRunDone by Pref(false)
     var columns by Pref(5)
     var rows by Pref(7)
+    var dockOn by Pref(true)
     var dockColumns by Pref(5)
     var drawerColumns by Pref(3)
     var allTab by Pref(false)
@@ -270,6 +271,11 @@ object Store {
         sp.edit().putString("launches", o.put(key, o.optInt(key) + 1).toString()).apply()
     }
     fun clearLaunches() = sp.edit().remove("launches").apply()
+
+    private val undoFile get() = File(ctx.filesDir, "before-import.json")
+    val canUndo get() = undoFile.exists()
+    fun keepUndo() = undoFile.writeText(export())
+    fun undo(widgetAlive: (Int) -> Boolean) { import(undoFile.readText(), widgetAlive); undoFile.delete() }
 
     /** A plain JSON file the user saves wherever they choose. Launch counts are left out. */
     fun export(): String {
