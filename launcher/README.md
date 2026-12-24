@@ -6,13 +6,25 @@ A private home screen for the Pixel 9 Pro (Android 14 and newer). Plain Kotlin o
 
 - **No internet permission.** Android refuses the app any network connection. A test fails the build's test run if that permission ever appears.
 - No accounts, ads, analytics or crash reporting. Excluded from Google cloud backup and device transfer.
-- Launch counting is off by default. When on, counts stay on the phone and can be cleared.
+- Launch counting is off by default. When on, how often and when you last opened each app stays on the phone, is left out of backups, and can be cleared.
 - Badges keep only a count per app, in memory. Notification text is never read by the code, though Android's notification access would allow it.
 - The lock-screen gesture uses an accessibility service that receives no events and cannot read the screen.
 - Hidden apps and app locks use the phone's own fingerprint or screen lock. No PIN is stored.
 - Screenshots of the home screen are blocked by default (Settings, Privacy).
 
-Limits worth knowing: an app lock applies only when the app is opened from this launcher, not from a notification, recents or another app. Hidden apps are still listed in Android's own settings. Widgets belong to other apps and use those apps' own network access. Web, Play Store and map searches hand your text to the app you tap.
+- Backups are encrypted with your password (PBKDF2-HMAC-SHA256 with 600,000 rounds, then AES-256-GCM). An unencrypted save is a separate choice. A forgotten password can't be recovered.
+- **Privacy check** lists which apps hold location, microphone, camera, contacts, photo, text, call history, calendar, notification or accessibility access. It reads your main profile only: Android hides Private Space, work apps and apps without an icon.
+
+Limits worth knowing: guest mode controls this launcher only. The recents screen, notifications and quick settings still belong to Android, so for a stranger use Android's app pinning as well. an app lock applies only when the app is opened from this launcher, not from a notification, recents or another app. Hidden apps are still listed in Android's own settings. Widgets belong to other apps and use those apps' own network access. Web, Play Store and map searches hand your text to the app you tap.
+
+## Also in version 4
+
+- **Guest mode** (hold the home screen, or assign it to a gesture): only the apps you picked, until you unlock with your fingerprint or screen lock. It survives a restart and locks Private Space.
+- **Schedule**: extra home screens, each with its own pages and dock, that take over on chosen days and times.
+- **App cleanup**: apps you installed but haven't opened from Quiet in 30, 90 or 180 days. Needs launch counting.
+- **Swipe up on an icon**: open the dialer with a chosen contact, another app, a shortcut or a launcher action. Set it under Customize in the icon's menu.
+- **Own icons and names**: a photo, a symbol on a color, or anything from an installed icon pack.
+- **Folders and shortcuts on the app page**, from its three-dot menu.
 
 ## Moving from Smart Launcher
 
@@ -43,4 +55,4 @@ The key alias must be `quiet`. Updates install over the old version only when si
 
 ## Not included
 
-Built-in weather and news (they need internet; use a widget), online wallpapers, the flower icon layout, folders and shortcuts inside the app page, popup widgets on icons, and Smart Launcher's finer look controls. Android reserves the recents screen and the swipe-home animation for the phone maker's launcher.
+Built-in weather and news (they need internet; use a widget), online wallpapers, the flower icon layout, popup widgets on icons, and Smart Launcher's finer look controls. Android reserves the recents screen and the swipe-home animation for the phone maker's launcher.

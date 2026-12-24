@@ -103,7 +103,7 @@ object Apps {
                 val serial = um.getSerialNumberForUser(user)
                 for (a in la.getActivityList(null, user)) {
                     if (a.componentName.packageName == ctx.packageName) continue
-                    try { list += AppEntry(a, serial, profile, icons.forApp(a), categorize(a, special)) }
+                    try { list += AppEntry(a, serial, profile, icons.forApp(a, "${a.componentName.flattenToShortString()}#$serial"), categorize(a, special)) }
                     catch (_: Exception) { /* app vanished mid-load; the callback reloads */ }
                 }
             }
@@ -195,7 +195,15 @@ object Apps {
         LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC)
         .filter { it.activity == null || it.activity == app.cn }.take(5)
 
-    private fun query(pkg: String, user: UserHandle, ids: List<String>?, flags: Int): List<ShortcutInfo> = try {
+    /** Every shortcut your main-profile apps offer, by app. */
+    fun allShortcuts(): Map<AppEntry, List<ShortcutInfo>> {
+        val found = query(null, Process.myUserHandle(), null, LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC)
+        val apps = visible().filter { it.profile == Profile.MAIN }.groupBy { it.pkg }
+        return found.filter { it.isEnabled }.groupBy { s -> apps[s.`package`]?.let { l -> l.firstOrNull { it.cn == s.activity } ?: l.first() } }
+            .mapNotNull { (a, s) -> a?.let { it to s } }.toMap()
+    }
+
+    private fun query(pkg: String?, user: UserHandle, ids: List<String>?, flags: Int): List<ShortcutInfo> = try {
         if (!la.hasShortcutHostPermission()) emptyList()
         else la.getShortcuts(LauncherApps.ShortcutQuery().setPackage(pkg).setQueryFlags(flags)
             .apply { if (ids != null) setShortcutIds(ids) }, user).orEmpty()

@@ -30,7 +30,14 @@ class Icons(private val ctx: Context) {
     private val themed = Store.themedIcons
     private val shape = Store.iconShape
 
-    fun forApp(a: LauncherActivityInfo): Bitmap {
+    /** An icon the user chose for [key], if there is one. */
+    fun custom(key: String): Bitmap? = Store.icon(key)?.let { (b, whole) ->
+        val d = android.graphics.drawable.BitmapDrawable(ctx.resources, b)
+        if (whole) cut(bitmap { c -> d.setBounds(0, 0, size, size); d.draw(c) }) else lift(raw(d))
+    }
+
+    fun forApp(a: LauncherActivityInfo, key: String): Bitmap {
+        custom(key)?.let { return it }
         pack?.icon(a.componentName.flattenToString())?.let { return lift(raw(it)) }
         return render(a.getIcon(ctx.resources.displayMetrics.densityDpi.coerceAtLeast(480)))
     }
@@ -73,13 +80,15 @@ class Icons(private val ctx: Context) {
                 }
             }
         }
-        // Painting the picture through a shader gives smooth edges; clipPath leaves them jagged.
-        return lift(bitmap { c ->
-            c.drawPath(path(shape, s), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                shader = BitmapShader(square, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-            })
-        })
+        return cut(square)
     }
+
+    /** Painting the picture through a shader gives smooth edges; clipPath leaves them jagged. */
+    private fun cut(square: Bitmap) = lift(bitmap { c ->
+        c.drawPath(path(shape, size.toFloat()), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            shader = BitmapShader(square, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        })
+    })
 
     companion object {
         /** Room for the shadow on each side, as a fraction of the icon. */
@@ -118,7 +127,7 @@ class Icons(private val ctx: Context) {
     }
 
     /** Reads the common appfilter.xml format used by almost every icon pack. */
-    private class Pack(ctx: Context, val pkg: String) {
+    class Pack(ctx: Context, val pkg: String) {
         private val res: Resources = ctx.packageManager.getResourcesForApplication(pkg)
         private val names = HashMap<String, String>()
 
@@ -139,8 +148,12 @@ class Icons(private val ctx: Context) {
             }
         }
 
-        fun icon(component: String): Drawable? {
-            val name = names[component] ?: return null
+        /** Every icon in the pack by name, for choosing one by hand. */
+        val all get() = names.values.distinct().sorted()
+
+        fun icon(component: String): Drawable? = names[component]?.let(::drawable)
+
+        fun drawable(name: String): Drawable? {
             val id = res.getIdentifier(name, "drawable", pkg)
             return if (id == 0) null else runCatching { res.getDrawable(id, null) }.getOrNull()
         }

@@ -56,8 +56,10 @@ class IconView(c: Context) : View(c) {
         shield = private
         bind(b, emptyList(), false, text, showLabel, color, count)
     }
-    fun folder(icons: List<Bitmap>, text: String, showLabel: Boolean, color: Int, count: Int) =
+    fun folder(icons: List<Bitmap>, text: String, showLabel: Boolean, color: Int, count: Int) {
+        shield = false
         bind(null, icons.take(4), true, text, showLabel, color, count)
+    }
 
     private fun bind(b: Bitmap?, m: List<Bitmap>, f: Boolean, text: String, showLabel: Boolean, color: Int, count: Int) {
         bmp = b; minis = m; folder = f; label = text; shown = showLabel; badge = count
@@ -304,6 +306,27 @@ class CellGrid(c: Context, var cols: Int, var rows: Int) : ViewGroup(c) {
         }
     }
 
+    /** Dock only: an upward swipe, with the icon it started on. Pages leave this to [Pager]. */
+    var onSwipeUp: ((View?) -> Unit)? = null
+    private var dx = 0f; private var dy = 0f
+    private val slop = ViewConfiguration.get(c).scaledTouchSlop
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) { dx = e.x; dy = e.y }
+        return onSwipeUp != null && e.actionMasked == MotionEvent.ACTION_MOVE && dy - e.y > slop && dy - e.y > abs(e.x - dx)
+    }
+
+    /** Only reached with events after a swipe was caught; a first touch on an empty cell belongs to the page below. */
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (onSwipeUp == null || e.actionMasked == MotionEvent.ACTION_DOWN) return false
+        if (e.actionMasked == MotionEvent.ACTION_UP && dy - e.y > 36.dp) onSwipeUp?.invoke(under(dx, dy))
+        return true
+    }
+
+    fun under(x: Float, y: Float) = (0 until childCount).map { getChildAt(it) }
+        .firstOrNull { it.visibility == VISIBLE && x >= it.left && x < it.right && y >= it.top && y < it.bottom }
+
     override fun onLayout(ch0: Boolean, l: Int, t: Int, r: Int, b: Int) {
         for (n in 0 until childCount) {
             val v = getChildAt(n); val i = v.tag as Item
@@ -322,6 +345,9 @@ class Pager(c: Context, private val onGesture: (String) -> Unit, private val onE
     var pullBegin: (() -> Boolean)? = null
     var pullMove: ((Float) -> Unit)? = null
     var pullEnd: ((Float, Float) -> Unit)? = null
+    /** Runs an icon's own swipe-up action. */
+    var onIconSwipe: ((View) -> Unit)? = null
+    private var icon: View? = null
     private var pulling = false
     private var canPull = false
     private val slop = ViewConfiguration.get(c).scaledTouchSlop
@@ -375,7 +401,7 @@ class Pager(c: Context, private val onGesture: (String) -> Unit, private val onE
         pinch.onTouchEvent(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                dx = e.x; dy = e.y; mode = 0; fingers = 1; startScroll = scrollX
+                dx = e.x; dy = e.y; mode = 0; fingers = 1; startScroll = scrollX; icon = null
                 anim?.cancel()
                 vt?.recycle(); vt = VelocityTracker.obtain()
             }
@@ -407,6 +433,7 @@ class Pager(c: Context, private val onGesture: (String) -> Unit, private val onE
                     mode = 3; return false
                 }
             }
+            if (e.y < dy) icon = (grid.under(dx, dy) as? IconView)?.takeIf { (it.tag as? Item)?.swipe?.isNotEmpty() == true }
             return true
         }
         return mode == 1
@@ -423,13 +450,14 @@ class Pager(c: Context, private val onGesture: (String) -> Unit, private val onE
                 if (s < 0) s *= .3f else if (s > max) s = max + (s - max) * .3f
                 scrollX = s.toInt(); report()
             } else if (mode == 2) {
-                if (canPull) { canPull = false; if (fingers == 1 && e.y < dy) pulling = pullBegin?.invoke() == true }
+                if (canPull) { canPull = false; if (fingers == 1 && e.y < dy && icon == null) pulling = pullBegin?.invoke() == true }
                 if (pulling) pullMove?.invoke(dy - e.y)
             }
             MotionEvent.ACTION_UP -> {
                 vt?.computeCurrentVelocity(1000)
                 if (pulling) { pulling = false; pullEnd?.invoke(dy - e.y, -(vt?.yVelocity ?: 0f)); settle(0f) }
                 else if (mode == 1) settle(vt?.xVelocity ?: 0f)
+                else if (icon != null && mode == 2 && fingers == 1) { if (dy - e.y > 36.dp) onIconSwipe?.invoke(icon!!); settle(0f) }
                 else {
                     if (mode == 2 && abs(e.y - dy) > 48.dp)
                         onGesture((if (fingers > 1) "Two-finger swipe " else "Swipe ") + if (e.y < dy) "up" else "down")

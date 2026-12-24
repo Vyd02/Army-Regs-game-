@@ -28,10 +28,19 @@ class Drawer(
     c: Context, private val source: () -> List<AppEntry>, private val heading: String?,
     private val open: (AppEntry, View) -> Unit, private val hold: (AppEntry, View) -> Unit,
     private val search: () -> Unit, private val store: (Boolean) -> Unit, private val more: () -> Unit,
-    private val close: () -> Unit,
+    private val close: () -> Unit, private val items: Items? = null,
 ) : LinearLayout(c) {
+    /** Folders and shortcuts that live on the app page. */
+    interface Items {
+        fun icon(i: Item): android.graphics.Bitmap?
+        fun open(i: Item, v: View)
+        fun hold(i: Item, v: View)
+    }
+
     private val slop = ViewConfiguration.get(c).scaledTouchSlop
-    private var apps: List<AppEntry> = emptyList()
+    /** Each is an [AppEntry] or an [Item]. */
+    private var apps: List<Any> = emptyList()
+    private var known: Map<String, AppEntry> = emptyMap()
     private var cats: List<String> = emptyList()
     var cat = ""; private set
     private var dx = 0f; private var dy = 0f; private var swipe = 0
@@ -49,6 +58,15 @@ class Drawer(
         override fun getView(p: Int, old: View?, parent: ViewGroup): View {
             val a = apps[p]
             return ((old as? IconView) ?: IconView(context)).apply {
+                if (a is Item) {
+                    val kids = inside(a)
+                    if (a.kind == Kind.FOLDER) folder(kids.map { it.icon }, a.title, Store.labelsDrawer, Color.WHITE, kids.sumOf(Badges::of))
+                    else icon(items?.icon(a), a.title, Store.labelsDrawer, Color.WHITE)
+                    setOnClickListener { items?.open(a, this) }
+                    setOnLongClickListener { items?.hold(a, this); true }
+                    return@apply
+                }
+                a as AppEntry
                 icon(a.icon, a.label, Store.labelsDrawer, Color.WHITE, Badges.of(a), a.profile == Profile.PRIVATE)
                 setOnClickListener { open(a, this) }
                 setOnLongClickListener { hold(a, this); true }
@@ -64,7 +82,7 @@ class Drawer(
     private val letter = c.text("", 34f, Color.WHITE, true).apply {
         gravity = Gravity.CENTER; background = fill(Theme.accent, 99); alpha = 0f
     }
-    private val index = LetterIndex(c) { l -> apps.indexOfFirst { it.letter == l }.let { if (it >= 0) grid.setSelection(it) } }
+    private val index = LetterIndex(c) { l -> apps.indexOfFirst { (it as? AppEntry)?.letter == l }.let { if (it >= 0) grid.setSelection(it) } }
         .apply { onActive = ::bubble }
     private val title = c.text("", 28f, Color.WHITE).apply {
         typeface = Theme.title; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
@@ -117,7 +135,10 @@ class Drawer(
 
     fun refresh() {
         val all = source()
-        val present = all.map { it.category }.toSet()
+        known = all.associateBy { it.key }
+        // A folder with nothing left to show in it isn't drawn.
+        val extra = if (heading != null || items == null) emptyList() else Store.drawerItems.filter { it.kind != Kind.FOLDER || inside(it).isNotEmpty() }
+        val present = (all.map { it.category } + extra.map { it.cat }).toSet()
         cats = when {
             heading != null || !Store.categoriesOn -> listOf(ALL)
             else -> (if (Store.allTab) listOf(ALL) else emptyList()) + Apps.BASE_CATEGORIES.filter { it in present } +
@@ -125,11 +146,14 @@ class Drawer(
         }.ifEmpty { listOf(ALL) }
         // Private Space has no icon in the bar: you get to it from the menu.
         if (cat !in cats && !(cat == PRIVATE && PRIVATE in present)) cat = cats.first()
-        apps = when {
+        val put = extra.filter { it.kind == Kind.FOLDER }.flatMap { f -> f.children.map { it.key } }.toSet()
+        val here = extra.filter { cat == ALL || it.cat == cat }.sortedBy { it.title.lowercase() }.partition { it.kind == Kind.FOLDER }
+        val plain = when {
             heading != null -> all
             cat == ALL -> all.filter { it.category != PRIVATE }
-            else -> all.filter { it.category == cat }
+            else -> all.filter { it.category == cat && it.key !in put }
         }
+        apps = here.first + plain + here.second
         title.text = heading ?: when (cat) { ALL -> "Apps"; PRIVATE -> "Private space"; else -> cat }
         searchButton.visibility = if (cat == PRIVATE) GONE else VISIBLE
         empty.text = when {
@@ -139,11 +163,13 @@ class Drawer(
             else -> "No apps here"
         }
         adapter.notifyDataSetChanged()
-        index.visibility = if (Store.sort == "A to Z" && apps.size > 24) View.VISIBLE else View.INVISIBLE
-        index.letters = apps.map { it.letter }.distinct()
+        index.visibility = if (Store.sort == "A to Z" && plain.size > 24) View.VISIBLE else View.INVISIBLE
+        index.letters = plain.map { it.letter }.distinct()
         buildTabs()
         requestLayout()
     }
+
+    private fun inside(f: Item) = f.children.mapNotNull { known[it.key] }
 
     private fun iconFor(n: String) = when (n) {
         ALL -> R.drawable.g_apps; "Contacts" -> R.drawable.g_chat; "Internet" -> R.drawable.g_nodes

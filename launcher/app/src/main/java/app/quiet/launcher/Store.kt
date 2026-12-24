@@ -4,9 +4,14 @@ import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.Calendar
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
@@ -32,6 +37,10 @@ class Item(
     var w: Int = 1,
     var h: Int = 1,
     val children: MutableList<Item> = mutableListOf(),
+    /** What an upward swipe on this icon does; see HomeActivity.run. */
+    var swipe: String = "",
+    /** App page category, for folders and shortcuts that live there. */
+    var cat: String = "",
 ) {
     val isWidgetLike get() = kind == Kind.WIDGET || kind == Kind.CLOCK || kind == Kind.SEARCH
     val isIconLike get() = kind == Kind.APP || kind == Kind.SHORTCUT
@@ -44,6 +53,7 @@ class Item(
         .put("kind", kind.name).put("key", key).put("widgetId", widgetId).put("title", title)
         .put("page", page).put("x", x).put("y", y).put("w", w).put("h", h)
         .put("children", JSONArray().also { a -> children.forEach { a.put(it.toJson()) } })
+        .apply { if (swipe.isNotEmpty()) put("swipe", swipe); if (cat.isNotEmpty()) put("cat", cat) }
 
     companion object {
         const val DOCK = -1
@@ -52,6 +62,7 @@ class Item(
                 Kind.valueOf(o.getString("kind")), o.optString("key"), o.optInt("widgetId"),
                 o.optString("title"), o.optInt("page"), o.optInt("x"), o.optInt("y"),
                 o.optInt("w", 1).coerceAtLeast(1), o.optInt("h", 1).coerceAtLeast(1),
+                swipe = o.optString("swipe"), cat = o.optString("cat"),
             )
             val a = o.optJSONArray("children") ?: JSONArray()
             for (i in 0 until a.length()) item.children += fromJson(a.getJSONObject(i))
@@ -157,6 +168,29 @@ class Layout(val items: MutableList<Item> = mutableListOf()) {
     }
 }
 
+/** An extra home screen that takes over at set times. Days use Calendar numbers, Sunday = 1; times are minutes from midnight. */
+class Home(val id: String, var name: String, var days: Set<Int>, var from: Int, var to: Int) {
+    /** A span that crosses midnight belongs to the day it starts on. Equal times mean the whole day. */
+    fun covers(day: Int, minute: Int): Boolean {
+        val yesterday = if (day == 1) 7 else day - 1
+        return when {
+            from == to -> day in days
+            from < to -> day in days && minute in from until to
+            else -> (day in days && minute >= from) || (yesterday in days && minute < to)
+        }
+    }
+
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("days", JSONArray(days.sorted())).put("from", from).put("to", to)
+
+    companion object {
+        fun fromJson(o: JSONObject): Home {
+            val d = o.getJSONArray("days")
+            val id = o.getString("id"); require(id.matches(Regex("[a-z0-9]{1,24}"))) // becomes part of a file name
+            return Home(id, o.getString("name"), (0 until d.length()).map { d.getInt(it) }.toSet(), o.getInt("from"), o.getInt("to"))
+        }
+    }
+}
+
 /** Everything persisted, all of it in this app's private storage. */
 @SuppressLint("StaticFieldLeak")
 object Store {
@@ -173,18 +207,103 @@ object Store {
     fun init(c: Context) {
         ctx = c.applicationContext
         sp = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        layout = try {
-            Layout.fromJson(JSONArray(file.readText()))
-        } catch (_: Exception) { Layout() }
+        layout = read(homeId)
+        drawerItems = load(File(ctx.filesDir, "drawer.json")).items
     }
 
-    private val file get() = File(ctx.filesDir, "home.json")
-
-    fun saveLayout() {
-        val tmp = File(ctx.filesDir, "home.json.tmp")
-        tmp.writeText(layout.toJson().toString())
-        tmp.renameTo(file)
+    private fun file(home: String) = File(ctx.filesDir, if (home.isEmpty()) "home.json" else "home-$home.json")
+    private fun load(f: File) = try { Layout.fromJson(JSONArray(f.readText())) } catch (_: Exception) { Layout() }
+    private fun read(home: String) = load(file(home))
+    private fun write(f: File, l: Layout) {
+        val tmp = File(f.path + ".tmp")
+        tmp.writeText(l.toJson().toString())
+        tmp.renameTo(f)
     }
+
+    fun saveLayout() = write(file(homeId), layout)
+
+    /** Folders and shortcuts on the app page. */
+    var drawerItems: MutableList<Item> = mutableListOf()
+        private set
+    fun saveDrawer() { write(File(ctx.filesDir, "drawer.json"), Layout(drawerItems)); revision++ }
+
+    // region home screens by time of day
+
+    /** The home screen in use; empty is the everyday one. */
+    var homeId by Pref("")
+        private set
+    private var homesJson by Pref("[]")
+    /** A home screen picked by hand holds until the schedule next changes. */
+    private var manualHome by Pref(AUTO)
+    private var manualAt by Pref("")
+
+    fun homes(): List<Home> = try { JSONArray(homesJson).let { a -> List(a.length()) { Home.fromJson(a.getJSONObject(it)) } } } catch (_: Exception) { emptyList() }
+    fun saveHome(h: Home) { val all = homes(); saveHomes(if (all.any { it.id == h.id }) all.map { if (it.id == h.id) h else it } else all + h) }
+    private fun saveHomes(l: List<Home>) { homesJson = JSONArray().also { a -> l.forEach { a.put(it.toJson()) } }.toString() }
+
+    fun addHome(name: String, copy: Boolean): Home {
+        val h = Home(System.currentTimeMillis().toString(36), name, setOf(2, 3, 4, 5, 6), 9 * 60, 17 * 60)
+        write(file(h.id), if (copy) layout else Layout(mutableListOf(Item(Kind.CLOCK, w = columns, h = 2), Item(Kind.SEARCH, y = rows - 1, w = columns))))
+        saveHome(h)
+        return h
+    }
+
+    /** Returns what was on it, so widgets and shortcuts can be let go. */
+    fun removeHome(id: String): List<Item> {
+        val had = if (id == homeId) layout.items.toList() else read(id).items
+        saveHomes(homes().filter { it.id != id })
+        if (id == homeId) use("")
+        file(id).delete()
+        pickHome()
+        return had
+    }
+
+    private fun scheduled(now: Calendar) = homes().firstOrNull { it.covers(now.get(Calendar.DAY_OF_WEEK), now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)) }?.id ?: ""
+
+    fun chooseHome(id: String, now: Calendar = Calendar.getInstance()) { manualHome = id; manualAt = scheduled(now); pickHome(now) }
+
+    /** Switches to the home screen for [now]. Returns true if it changed. */
+    fun pickHome(now: Calendar = Calendar.getInstance()): Boolean {
+        val due = scheduled(now)
+        if (manualHome != AUTO && (manualAt != due || (manualHome.isNotEmpty() && homes().none { it.id == manualHome }))) manualHome = AUTO
+        val want = if (manualHome == AUTO) due else manualHome
+        if (want == homeId) return false
+        use(want)
+        return true
+    }
+
+    private fun use(id: String) {
+        homeId = id
+        layout = read(id)
+        layout.refit(columns, rows, dockColumns) // the grid may have changed since this one was last shown
+    }
+
+    /** Everything placed anywhere: all home screens, the app page, and the contents of folders and stacks. */
+    private fun placed(): List<Item> = (layout.items + (homes().map { it.id } + "").filter { it != homeId }.flatMap { read(it).items } + drawerItems)
+        .flatMap { listOf(it) + it.children }
+    fun usesShortcut(key: String) = placed().any { (it.kind == Kind.SHORTCUT && it.key == key) || it.swipe == "cut:$key" }
+    fun usesWidget(id: Int) = placed().any { it.kind == Kind.WIDGET && it.widgetId == id }
+
+    // endregion
+    // region custom icons
+
+    /** Side of a stored icon in pixels. */
+    const val ICON = 324
+    private fun iconFile(key: String) = File(File(ctx.filesDir, "icons").apply { mkdirs() },
+        MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).take(12).joinToString("") { "%02x".format(it) } + ".webp")
+    fun hasIcon(key: String) = map("icons").has(key)
+    /** The picture, and whether it fills the icon shape (a photo) or has its own outline (from an icon pack). */
+    fun icon(key: String): Pair<Bitmap, Boolean>? {
+        val mode = map("icons").optString(key).ifEmpty { return null }
+        return BitmapFactory.decodeFile(iconFile(key).path)?.let { it to (mode == "whole") }
+    }
+    fun setIcon(key: String, b: Bitmap?, whole: Boolean) {
+        if (b == null) iconFile(key).delete()
+        else iconFile(key).outputStream().use { b.compress(Bitmap.CompressFormat.WEBP_LOSSY, 92, it) }
+        put("icons", key, if (b == null) null else if (whole) "whole" else "cut")
+    }
+
+    // endregion
 
     private class Pref<T : Any>(val def: T) : ReadWriteProperty<Any?, T> {
         @Suppress("UNCHECKED_CAST")
@@ -232,6 +351,9 @@ object Store {
     var searchEngine by Pref("DuckDuckGo")
     var secureWindow by Pref(true)
     var badgeNumbers by Pref(false)
+    /** Kept across restarts, so rebooting the phone is not a way out. */
+    var guest by Pref(false)
+    var cleanupDays by Pref(90)
 
     fun gesture(name: String): String = sp.getString("g_$name", GESTURES[name]) ?: "None"
     fun setGesture(name: String, action: String) { sp.edit().putString("g_$name", action).apply(); revision++ }
@@ -242,11 +364,13 @@ object Store {
         "Pinch in" to "Launcher settings", "Home button" to "None",
     )
     val ACTIONS = listOf("None", "App page", "Search", "Notifications", "Quick settings", "Lock screen",
-        "Recent apps", "Hidden apps", "Launcher settings", "Open an app…")
+        "Recent apps", "Hidden apps", "Guest mode", "Launcher settings", "Open an app…")
 
     private fun set(name: String): Set<String> = sp.getStringSet(name, emptySet())!!
     val hidden get() = set("hidden")
     val locked get() = set("locked")
+    val guestApps get() = set("guestApps")
+    fun setGuestApps(keys: Collection<String>) { sp.edit().putStringSet("guestApps", keys.toSet()).apply(); revision++ }
     fun toggle(name: String, key: String) {
         val s = set(name)
         sp.edit().putStringSet(name, if (key in s) s - key else s + key).apply()
@@ -268,47 +392,73 @@ object Store {
     fun countLaunch(key: String) {
         if (!countLaunches) return
         val o = map("launches")
-        sp.edit().putString("launches", o.put(key, o.optInt(key) + 1).toString()).apply()
+        sp.edit().putString("launches", o.put(key, o.optInt(key) + 1).toString())
+            .putString("opened", map("opened").put(key, System.currentTimeMillis()).toString()).apply()
     }
-    fun clearLaunches() = sp.edit().remove("launches").apply()
+    fun clearLaunches() = sp.edit().remove("launches").remove("opened").remove("countSince").apply()
+
+    fun opened(): Map<String, Long> = map("opened").let { o -> o.keys().asSequence().associateWith { o.optLong(it) } }
+    /** When launch counting began, starting the clock now if it hasn't been yet. */
+    fun countSince(): Long = sp.getLong("countSince", 0).takeIf { it > 0 }
+        ?: System.currentTimeMillis().also { sp.edit().putLong("countSince", it).apply() }
 
     private val undoFile get() = File(ctx.filesDir, "before-import.json")
     val canUndo get() = undoFile.exists()
     fun keepUndo() = undoFile.writeText(export())
     fun undo(widgetAlive: (Int) -> Boolean) { import(undoFile.readText(), widgetAlive); undoFile.delete() }
 
-    /** A plain JSON file the user saves wherever they choose. Launch counts are left out. */
+    /** A plain JSON file the user saves wherever they choose. Usage records are left out. */
     fun export(): String {
         val prefs = JSONObject()
         for ((k, v) in sp.all) {
-            if (k == "launches") continue
+            if (k in PERSONAL) continue
             prefs.put(k, if (v is Set<*>) JSONArray(v) else v)
         }
-        return JSONObject().put("quiet", 1).put("settings", prefs).put("home", layout.toJson()).toString(2)
+        val icons = JSONObject()
+        for (k in map("icons").keys()) iconFile(k).takeIf { it.exists() }?.let { icons.put(k, Base64.getEncoder().encodeToString(it.readBytes())) }
+        fun json(id: String) = (if (id == homeId) layout else read(id)).toJson()
+        return JSONObject().put("quiet", 1).put("settings", prefs).put("home", json(""))
+            .put("homes", JSONObject().also { o -> homes().forEach { o.put(it.id, json(it.id)) } })
+            .put("drawer", Layout(drawerItems).toJson()).put("pictures", icons).toString(2)
     }
+
+    private const val AUTO = "auto"
+    /** Never leaves the phone in a backup. */
+    private val PERSONAL = setOf("launches", "opened", "countSince", "guest", "homeId", "manualHome", "manualAt")
 
     /** Parses everything before touching saved state, so a bad file changes nothing. */
     fun import(text: String, widgetAlive: (Int) -> Boolean) {
         val o = JSONObject(text)
         require(o.optInt("quiet") == 1) { "Not a Quiet Launcher backup" }
-        val home = Layout.fromJson(o.getJSONArray("home"))
         fun ok(i: Item) = i.kind != Kind.WIDGET || widgetAlive(i.widgetId)
-        for (i in home.items.toList()) {
-            for (c in i.children.toList()) if (!ok(c)) home.takeOut(i, c)
+        fun parse(a: JSONArray) = Layout.fromJson(a).also { l ->
+            for (i in l.items.toList()) for (c in i.children.toList()) if (!ok(c)) l.takeOut(i, c)
+            l.items.removeAll { !ok(it) }
         }
-        home.items.removeAll { !ok(it) }
+        val home = parse(o.getJSONArray("home"))
+        val extra = o.optJSONObject("homes")?.let { h -> h.keys().asSequence().associateWith { parse(h.getJSONArray(it)) } }.orEmpty()
+        val known = JSONArray(o.getJSONObject("settings").optString("homesJson", "[]")).let { a -> List(a.length()) { Home.fromJson(a.getJSONObject(it)).id } }
+        require(known.toSet() == extra.keys) { "Damaged backup" }
+        val drawer = o.optJSONArray("drawer")?.let { Layout.fromJson(it).items } ?: mutableListOf()
+        val pictures = o.optJSONObject("pictures")?.let { p -> p.keys().asSequence().associateWith { Base64.getDecoder().decode(p.getString(it)) } }.orEmpty()
         val prefs = o.getJSONObject("settings")
         val e = sp.edit().clear()
-        for (k in prefs.keys()) when (val v = prefs.get(k)) {
+        for (k in prefs.keys()) if (k !in PERSONAL) when (val v = prefs.get(k)) {
             is Boolean -> e.putBoolean(k, v)
             is Int -> e.putInt(k, v)
             is String -> e.putString(k, v)
             is JSONArray -> e.putStringSet(k, (0 until v.length()).map { v.getString(it) }.toSet())
         }
         e.commit()
+        ctx.filesDir.listFiles { f -> f.name.startsWith("home-") }?.forEach { it.delete() }
+        File(ctx.filesDir, "icons").deleteRecursively()
+        for ((k, b) in pictures) iconFile(k).writeBytes(b)
+        for ((id, l) in extra) write(file(id), l)
+        drawerItems = drawer; saveDrawer()
         layout = home
         layout.refit(columns, rows, dockColumns)
         saveLayout()
+        pickHome()
         revision++
     }
 }

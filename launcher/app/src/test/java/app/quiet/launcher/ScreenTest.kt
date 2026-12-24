@@ -306,6 +306,7 @@ class ScreenTest {
         val c = Robolectric.buildActivity(HomeActivity::class.java); c.setup(); settle(); c.pause().stop().destroy()
         for ((i, n) in listOf("Phone", "Messages", "Chrome", "Gmail", "Camera").withIndex())
             Store.layout.items += Item(Kind.APP, Apps.all.first { it.label == n }.key, page = Item.DOCK, x = i)
+        Store.saveLayout()
     }
 
     @Test fun settingsAndBackup() {
@@ -327,6 +328,195 @@ class ScreenTest {
             assertEquals(before, Store.export())
         }
     }
+
+    // region version 4 features
+
+    private val app get() = RuntimeEnvironment.getApplication()
+    private fun key(n: String) = Apps.all.first { it.label == n }.key
+    private fun call(a: Any, name: String, vararg args: Any?) =
+        a.javaClass.declaredMethods.first { it.name == name && it.parameterCount == args.size }.apply { isAccessible = true }.invoke(a, *args)
+    private fun started() = shadowOf(app).nextStartedActivity
+    private val home = android.content.Intent(android.content.Intent.ACTION_MAIN)
+
+    @Test fun guestModeShowsOnlyAllowedApps() {
+        firstRun()
+        shadowOf(app.getSystemService(android.app.KeyguardManager::class.java)).setIsDeviceSecure(true)
+        Store.setGuestApps(listOf(key("Camera"), key("Chess"), key("Maps"), key("Keep"))); Store.toggle("hidden", key("Keep"))
+        val c = Robolectric.buildActivity(HomeActivity::class.java); c.setup(); settle()
+        call(c.get(), "startGuest"); settle()
+        fun check(a: HomeActivity) {
+            val r = a.window.decorView; bars(r)
+            val v = all(r, GuestView::class.java).single()
+            assertEquals(listOf("Camera", "Chess", "Maps"), all(v, IconView::class.java).map { it.contentDescription })
+            for (g in Store.GESTURES.keys) call(a, "gesture", g)
+            for (x in Store.ACTIONS + "app:${key("Gmail")}") call(a, "run", x, null)
+            call(a, "openDrawer", false, false)
+            swipe(r, r.width * .5f, r.height * .5f, r.width * .5f, r.height * .1f)
+            assertEquals(0, all(r, Drawer::class.java).size + all(r, SearchPanel::class.java).size)
+            assertEquals(View.GONE, all(r, Pager::class.java).single().visibility)
+            all(r, CellGrid::class.java).last().let { assertEquals(View.GONE, it.visibility) }
+            assertEquals(null, started())
+        }
+        check(c.get()); shot(c.get().window.decorView, "v4-guest")
+        c.newIntent(home); settle(); check(c.get())
+        c.pause().stop().destroy()
+        // A restart comes straight back to guest mode, and settings won't open.
+        val again = Robolectric.buildActivity(HomeActivity::class.java); again.setup(); settle(); check(again.get())
+        assertTrue(Robolectric.buildActivity(SettingsActivity::class.java).setup().get().isFinishing)
+        Store.guest = false; call(again.get(), "syncGuest"); settle()
+        assertEquals(0, all(again.get().window.decorView, GuestView::class.java).size)
+        assertEquals(View.VISIBLE, all(again.get().window.decorView, Pager::class.java).single().visibility)
+        again.pause().stop().destroy()
+    }
+
+    @Test fun guestModeNeedsAScreenLock() {
+        val c = Robolectric.buildActivity(HomeActivity::class.java); c.setup(); settle()
+        Store.setGuestApps(listOf(key("Camera"))); call(c.get(), "startGuest")
+        assertTrue(!Store.guest); c.pause().stop().destroy()
+    }
+
+    @Test fun scheduledHomes() {
+        firstRun()
+        fun at(day: Int, h: Int) = java.util.Calendar.getInstance().apply { set(2026, java.util.Calendar.NOVEMBER, day, h, 0) } // 2 November 2026 is a Monday
+        val base = Store.layout.toJson().toString()
+        val work = Store.addHome("Work", false)
+        assertTrue(!Store.pickHome(at(1, 12)))
+        assertTrue(Store.pickHome(at(2, 12))); assertEquals(work.id, Store.homeId)
+        Store.layout.items += Item(Kind.APP, key("Gmail"), x = 2, y = 3); Store.layout.items += Item(Kind.WIDGET, widgetId = 77, x = 0, y = 3); Store.saveLayout()
+        assertTrue(Store.pickHome(at(2, 18))); assertEquals(base, Store.layout.toJson().toString())
+        assertTrue(Store.usesWidget(77)) // still on the home screen that isn't showing
+        // A manual choice holds until the schedule next changes.
+        Store.chooseHome(work.id, at(2, 18)); assertEquals(work.id, Store.homeId)
+        assertTrue(!Store.pickHome(at(2, 23)))
+        assertTrue(!Store.pickHome(at(3, 10))); assertTrue(Store.pickHome(at(3, 18))); assertEquals("", Store.homeId)
+        // A smaller grid also applies to the one not showing.
+        Store.columns = 3; Store.layout.refit(3, Store.rows, Store.dockColumns)
+        Store.pickHome(at(4, 12)); assertTrue(Store.layout.items.all { it.page < 0 || it.x + it.w <= 3 })
+        // The running launcher follows.
+        Store.chooseHome("", at(4, 12))
+        val c = Robolectric.buildActivity(HomeActivity::class.java); c.setup(); settle(); bars(c.get().window.decorView)
+        Store.saveHome(work.apply { days = (1..7).toSet(); from = 0; to = 0 })
+        app.sendBroadcast(android.content.Intent(android.content.Intent.ACTION_TIME_TICK)); settle()
+        assertEquals(work.id, Store.homeId)
+        assertTrue(all(c.get().window.decorView, IconView::class.java).any { it.contentDescription == "Gmail" })
+        c.pause().stop().destroy()
+        assertTrue(Store.removeHome(work.id).any { it.widgetId == 77 })
+        assertEquals("", Store.homeId); assertTrue(!Store.usesWidget(77))
+    }
+
+    @Test fun appPageFoldersAndShortcuts() {
+        firstRun()
+        Store.drawerItems += Item(Kind.FOLDER, title = "Chat", cat = "Contacts", children = mutableListOf(Item(Kind.APP, key("Signal")), Item(Kind.APP, key("Discord")), Item(Kind.APP, key("Reddit"))))
+        Store.drawerItems += Item(Kind.SHORTCUT, "com.test.chrome|0|x", title = "My site", cat = "Contacts")
+        Store.saveDrawer(); Store.init(app)
+        assertEquals(2, Store.drawerItems.size); assertTrue(Store.usesShortcut("com.test.chrome|0|x"))
+        Store.setIcon("com.test.chrome|0|x", IconPicker(Robolectric.buildActivity(SettingsActivity::class.java).get(), "", {}, {}).symbol(R.drawable.g_home, IconPicker.COLORS[2]), true)
+        val c = Robolectric.buildActivity(HomeActivity::class.java); c.setup(); settle(); val r = c.get().window.decorView; bars(r)
+        call(c.get(), "gesture", "Swipe up"); settle(); bars(r)
+        val d = all(r, Drawer::class.java).single()
+        fun names() = all(d, IconView::class.java).map { it.contentDescription.toString() }
+        assertEquals("Chat, folder", names().first()); assertEquals("My site", names().last())
+        assertTrue("${names()}", names().none { it in listOf("Signal", "Discord", "Reddit") })
+        shot(r, "v4-page")
+        call(c.get(), "appPageSheet"); settle(); shot(r, "v4-sheet"); call(c.get(), "closeTop"); settle()
+        all(d, IconView::class.java).first().performClick(); settle(); shot(r, "v4-folder")
+        assertTrue(all(r, IconView::class.java).any { it.contentDescription == "Signal" }); call(c.get(), "closeTop"); settle()
+        all(d, IconView::class.java).first().performLongClick(); settle()
+        assertTrue(all(r, TextView::class.java).any { it.text == "Choose apps" }); call(c.get(), "closeTop"); settle()
+        // A folder whose apps are all hidden disappears instead of hinting at them.
+        for (n in listOf("Signal", "Discord", "Reddit")) Store.toggle("hidden", key(n))
+        d.refresh(); settle(); assertTrue("Chat, folder" !in names())
+        c.pause().stop().destroy()
+    }
+
+    @Test fun swipeUpOnIcons() {
+        firstRun()
+        val i = Item(Kind.APP, key("Maps"), x = 1, y = 4, swipe = "dial:+1 555 0100|Sam"); val plain = Item(Kind.APP, key("Photos"), x = 3, y = 4)
+        Store.layout.items += listOf(i, plain); Store.layout.on(Item.DOCK)[1].swipe = "Search"; Store.saveLayout(); Store.init(app)
+        val c = Robolectric.buildActivity(HomeActivity::class.java); c.setup(); settle(); val r = c.get().window.decorView; bars(r)
+        val g = all(r, CellGrid::class.java); val page = g.first(); val dock = g.last()
+        fun up(v: CellGrid, x: Int, y: Int) { val px = v.left + v.paddingLeft + (x + .5f) * v.cw; val py = v.top + v.paddingTop + (y + .5f) * v.ch; swipe(r, px, py, px, py - 500) }
+        up(page, 1, 4)
+        started().let { assertEquals(android.content.Intent.ACTION_DIAL, it.action); assertEquals("tel:+1 555 0100", android.net.Uri.decode(it.dataString)) }
+        assertEquals(0, all(r, Drawer::class.java).size)
+        up(page, 3, 4); assertEquals(1, all(r, Drawer::class.java).size); c.newIntent(home); settle()
+        up(dock, 1, 0); assertEquals(1, all(r, SearchPanel::class.java).size); c.newIntent(home); settle()
+        up(dock, 0, 0); assertEquals(1, all(r, Drawer::class.java).size); c.newIntent(home); settle()
+        c.pause().stop().destroy()
+    }
+
+    @Test fun ownIcons() {
+        val k = key("Gmail"); val before = Apps[k]!!.icon
+        val a = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
+        Store.setIcon(k, IconPicker(a, k, {}, {}).symbol(R.drawable.g_mail, IconPicker.COLORS[4]), true)
+        Apps.reload(); settle()
+        val now = Apps[k]!!.icon
+        assertTrue(!now.sameAs(before)); assertEquals(before.width, now.width)
+        assertEquals(0, Color.alpha(now.getPixel(2, 2))) // still cut to the icon shape
+        val px = now.getPixel(now.width / 2, now.height / 5); assertTrue(Color.blue(px) > Color.green(px))
+        val saved = Store.export(); Store.setIcon(k, null, false); Apps.reload(); settle(); assertTrue(Apps[k]!!.icon.sameAs(before))
+        Store.import(saved) { true }; Apps.reload(); settle(); assertTrue(Apps[k]!!.icon.sameAs(now))
+    }
+
+    @Test fun backupCarriesEverythingButUsage() {
+        firstRun(); Store.countLaunches = true; Store.countLaunch(key("Maps")); Store.countSince()
+        val h = Store.addHome("Work", true); Store.drawerItems += Item(Kind.FOLDER, title = "F", cat = "Media", children = mutableListOf(Item(Kind.APP, key("Music")))); Store.saveDrawer()
+        val text = Store.export()
+        for (s in listOf("launches", "opened", "countSince", "\"guest\"")) assertTrue(s, s !in text)
+        Store.removeHome(h.id); Store.drawerItems.clear(); Store.saveDrawer()
+        Store.import(text) { true }
+        assertEquals("Work", Store.homes().single().name); assertEquals("F", Store.drawerItems.single().title)
+        Store.chooseHome(h.id); assertTrue(Store.layout.on(Item.DOCK).size == 5)
+        // An odd home screen id can't point outside the app's folder.
+        val before = Store.export()
+        assertTrue(runCatching { Store.import(text.replace(h.id, "../x")) { true } }.isFailure); assertEquals(before, Store.export())
+        // Backups from before this version still open.
+        Store.import("""{"quiet":1,"settings":{"columns":4},"home":[]}""") { true }; assertEquals(4, Store.columns); assertTrue(Store.homes().isEmpty() && Store.drawerItems.isEmpty())
+    }
+
+    @Test fun privacyCheckAndCleanup() {
+        fun install(n: String, vararg p: Pair<String, Boolean>) = shadowOf(app.packageManager).installPackage(android.content.pm.PackageInfo().apply {
+            packageName = Apps[key(n)]!!.pkg; applicationInfo = ApplicationInfo().apply { packageName = Apps[key(n)]!!.pkg }
+            requestedPermissions = p.map { "android.permission." + it.first }.toTypedArray()
+            requestedPermissionsFlags = p.map { if (it.second) android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED else 0 }.toIntArray()
+        })
+        install("Weather", "ACCESS_COARSE_LOCATION" to true, "ACCESS_FINE_LOCATION" to true, "ACCESS_BACKGROUND_LOCATION" to true)
+        install("Maps", "ACCESS_COARSE_LOCATION" to true, "ACCESS_FINE_LOCATION" to true, "ACCESS_BACKGROUND_LOCATION" to false)
+        install("Amazon", "ACCESS_COARSE_LOCATION" to true, "CAMERA" to false); install("Signal", "RECORD_AUDIO" to true, "CAMERA" to true)
+        android.provider.Settings.Secure.putString(app.contentResolver, "enabled_notification_listeners", "com.test.chess/.L:${app.packageName}/.BadgeService")
+        Store.toggle("hidden", key("Signal"))
+        var r = Audit.run(app, false)
+        assertEquals(listOf("Weather" to Audit.ALWAYS, "Amazon" to "Approximate, while in use", "Maps" to "While in use"), r.getValue("Location").map { it.name to it.note })
+        assertTrue(r.getValue("Camera").isEmpty() && r.getValue("Microphone").isEmpty())
+        assertEquals(listOf("Chess"), r.getValue(Audit.NOTIFICATIONS).map { it.name })
+        r = Audit.run(app, true); assertEquals(listOf("Signal"), r.getValue("Camera").map { it.name })
+
+        val a = Robolectric.buildActivity(SettingsActivity::class.java).setup().get(); settle(); val v = a.window.decorView; bars(v)
+        val open = SettingsActivity::class.java.getDeclaredMethod("open", String::class.java).apply { isAccessible = true }
+        fun page(p: String?, name: String) { open.invoke(a, p); settle(); shot(v, name) }
+        page("Privacy check", "v4-check"); page("check:Location", "v4-topic")
+        Store.addHome("Work", true); page("Schedule", "v4-schedule")
+        page("App cleanup", "v4-cleanup0")
+        // Counting began 100 days ago; Maps was opened just now, Chess 95 days ago.
+        Store.countLaunches = true; val now = System.currentTimeMillis(); val day = 86_400_000L
+        Store.sp.edit().putLong("countSince", now - 100 * day).putString("opened", org.json.JSONObject().put(key("Maps"), now).put(key("Chess"), now - 95 * day).toString()).commit()
+        fun stale(d: Int) = (call(a, "stale", d) as List<*>).map { (it as Pair<*, *>).let { p -> (p.first as AppEntry).label } }
+        assertTrue(stale(90).let { "Maps" !in it && "Signal" !in it && it.last() == "Chess" && "Amazon" in it })
+        page("App cleanup", "v4-cleanup")
+        val doomed = SettingsActivity::class.java.getDeclaredField("doomed").apply { isAccessible = true }.get(a) as MutableSet<String>
+        doomed += listOf(key("Amazon"), key("Chess")); page("App cleanup", "v4-cleanup2")
+        while (started() != null) Unit
+        all(v, TextView::class.java).first { it.text == "Uninstall 2 apps" }.performClick()
+        fun asked() = shadowOf(a).nextStartedActivityForResult?.intent?.dataString
+        assertEquals("package:com.test.amazon", asked())
+        call(a, "onActivityResult", 7, android.app.Activity.RESULT_OK, null)
+        assertEquals("package:com.test.chess", asked())
+        // Declining one stops there.
+        doomed += listOf(key("Amazon"), key("Chess")); (SettingsActivity::class.java.getDeclaredField("queue").apply { isAccessible = true }.get(a) as ArrayDeque<String>).add(key("Clock"))
+        call(a, "onActivityResult", 7, android.app.Activity.RESULT_CANCELED, null); assertEquals(null, asked())
+    }
+
+    // endregion
 
     @Test fun jsonRoundTrip() {
         val l = Layout(mutableListOf(Item(Kind.APP, "a"), Item(Kind.APP, "b", x = 1)))

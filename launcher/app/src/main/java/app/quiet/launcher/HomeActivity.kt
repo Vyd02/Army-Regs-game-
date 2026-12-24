@@ -16,6 +16,7 @@ import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.hardware.biometrics.BiometricManager
@@ -24,6 +25,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.provider.AlarmClock
+import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.SizeF
@@ -62,6 +64,16 @@ fun Activity.authenticate(title: String, ok: () -> Unit) {
         })
 }
 
+/** Lets go of system resources held by an item that has left the home screen, unless something else still uses them. */
+fun letGo(c: android.content.Context, i: Item) {
+    if (i.swipe.startsWith("cut:")) i.swipe.removePrefix("cut:").let { if (!Store.usesShortcut(it)) Apps.unpin(it) }
+    when (i.kind) {
+        Kind.WIDGET -> if (!Store.usesWidget(i.widgetId)) AppWidgetHost(c.applicationContext, HomeActivity.HOST_ID).deleteAppWidgetId(i.widgetId)
+        Kind.SHORTCUT -> if (!Store.usesShortcut(i.key)) Apps.unpin(i.key)
+        else -> i.children.forEach { letGo(c, it) }
+    }
+}
+
 @SuppressLint("ClickableViewAccessibility")
 class HomeActivity : Activity() {
     /** What is being dragged: a new app or an existing item, possibly from inside a folder or stack. */
@@ -88,6 +100,16 @@ class HomeActivity : Activity() {
     private var search: SearchPanel? = null
     private var pendingWidget: Pair<Int, Item?>? = null
     private var resumed = false
+    private var guest: GuestView? = null
+    /** The icon waiting for a photo, and the item waiting for a contact. */
+    private var photoFor: String? = null
+    private var dialFor: Item? = null
+    private val clock = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: Intent) {
+            // Never swap the home screen out from under someone who is using it.
+            if (overlays.childCount == 0 && drag == null && !Store.guest && Store.pickHome()) switched()
+        }
+    }
 
     private val layout get() = Store.layout
     private val cols get() = Store.columns
@@ -105,6 +127,7 @@ class HomeActivity : Activity() {
             override fun onProvidersChanged() = Unit
             override fun onAppWidgetRemoved(id: Int) { root.post { dropWidget(id) } }
         }
+        photoFor = b?.getString("photoFor")
         b?.getInt("pendingWidget", 0)?.takeIf { it != 0 }?.let { pendingWidget = it to null }
         window.setDecorFitsSystemWindows(false)
         window.isNavigationBarContrastEnforced = false
@@ -133,6 +156,11 @@ class HomeActivity : Activity() {
         root.addView(leaving, FrameLayout.LayoutParams(-1, -1))
         root.addView(overlays, FrameLayout.LayoutParams(-1, -1))
         root.addView(dropBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        pager.onIconSwipe = { v -> (v.tag as? Item)?.let { run(it.swipe, v) } }
+        dock.onSwipeUp = { v ->
+            val s = (v?.tag as? Item)?.swipe.orEmpty()
+            if (s.isNotEmpty()) run(s, v) else gesture("Swipe up")
+        }
         pager.pullBegin = {
             (Store.gesture("Swipe up") == "App page" && overlays.childCount == 0).also { if (it) openDrawer(false, pulled = true) }
         }
@@ -153,8 +181,8 @@ class HomeActivity : Activity() {
         setContentView(root)
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
         Apps.onChange = {
-            firstRun(); rebuild(); drawer?.refresh(); search?.refresh()
-            if (wantPrivate && Apps.all.any { it.profile == Profile.PRIVATE }) {
+            firstRun(); rebuild(); drawer?.refresh(); search?.refresh(); guest?.refresh()
+            if (!Store.guest && wantPrivate && Apps.all.any { it.profile == Profile.PRIVATE }) {
                 wantPrivate = false
                 if (drawer == null) openDrawer(false)
                 drawer?.select(Drawer.PRIVATE)
@@ -163,14 +191,20 @@ class HomeActivity : Activity() {
         if (Apps.loaded) firstRun()
     }
 
-    override fun onStart() { super.onStart(); try { host.startListening() } catch (_: Exception) { } }
-    override fun onStop() { super.onStop(); try { host.stopListening() } catch (_: Exception) { } }
+    override fun onStart() {
+        super.onStart(); try { host.startListening() } catch (_: Exception) { }
+        registerReceiver(clock, android.content.IntentFilter(Intent.ACTION_TIME_TICK).apply { addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED) }, RECEIVER_NOT_EXPORTED)
+    }
+    override fun onStop() { super.onStop(); unregisterReceiver(clock); try { host.stopListening() } catch (_: Exception) { } }
 
     override fun onResume() {
         super.onResume()
         resumed = true
         Badges.onChange = { rebuildIcons(); drawer?.refresh() }
+        val swap = !Store.guest && Store.pickHome()
         if (builtRevision != Store.revision) { applySettings(); rebuild(); drawer?.refresh() }
+        if (swap) pager.go(0, false)
+        syncGuest()
     }
 
     override fun onPause() { resumed = false; super.onPause() }
@@ -184,6 +218,7 @@ class HomeActivity : Activity() {
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         pendingWidget?.let { out.putInt("pendingWidget", it.first) }
+        photoFor?.let { out.putString("photoFor", it) }
     }
 
     override fun onNewIntent(i: Intent) {
@@ -202,7 +237,7 @@ class HomeActivity : Activity() {
     // region building the home screen
 
     private fun applySettings() {
-        Theme.palette(this)
+        Theme.palette(this); shortcutIcons.clear()
         if (Store.secureWindow) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         shade.setBackgroundColor(Theme.scrim)
@@ -224,10 +259,11 @@ class HomeActivity : Activity() {
             bottomMargin = insets.bottom + 4.dp; leftMargin = 14.dp; rightMargin = 14.dp
             height = (Store.iconSize + 32).dp
         }
-        dock.visibility = if (Store.dockOn) View.VISIBLE else View.GONE
+        dock.visibility = if (Store.dockOn && !Store.guest) View.VISIBLE else View.GONE
         (dots.layoutParams as FrameLayout.LayoutParams).bottomMargin = insets.bottom + if (Store.dockOn) (Store.iconSize + 38).dp else 0
         dock.requestLayout(); dots.requestLayout()
         for (i in 0 until pager.childCount) padPage(pager.getChildAt(i))
+        guest?.setPadding(0, insets.top, 0, insets.bottom)
         dropBar.setPadding(12.dp, insets.top + 8.dp, 12.dp, 8.dp)
         padOverlays()
     }
@@ -292,7 +328,7 @@ class HomeActivity : Activity() {
     private val shortcutIcons = HashMap<String, Bitmap?>()
     private fun iconOf(i: Item): Bitmap? = when (i.kind) {
         Kind.APP -> Apps[i.key]?.icon
-        Kind.SHORTCUT -> shortcutIcons[i.key] ?: Apps.shortcut(i.key)?.let(::shortcutIcon)?.also { shortcutIcons[i.key] = it }
+        Kind.SHORTCUT -> shortcutIcons[i.key] ?: (Icons(this).custom(i.key) ?: Apps.shortcut(i.key)?.let(::shortcutIcon))?.also { shortcutIcons[i.key] = it }
         else -> null
     }
 
@@ -386,17 +422,29 @@ class HomeActivity : Activity() {
 
     private fun gesture(name: String) {
         if (overlays.childCount > 0) return
-        when (val a = Store.gesture(name)) {
+        run(Store.gesture(name), null)
+    }
+
+    /** An action by name, or "app:key", "cut:shortcut key" or "dial:number|name". */
+    private fun run(a: String, v: View?) {
+        if (Store.guest) return
+        when (a) {
             "None" -> Unit
             "App page" -> openDrawer(false)
             "Search" -> openSearch()
             "Hidden apps" -> authenticate("Show hidden apps") { openDrawer(true) }
             "Launcher settings" -> openSettings()
+            "Guest mode" -> startGuest()
             "Notifications" -> panel("expandNotificationsPanel", AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
             "Quick settings" -> panel("expandSettingsPanel", AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
             "Lock screen" -> global(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
             "Recent apps" -> global(AccessibilityService.GLOBAL_ACTION_RECENTS)
-            else -> Apps[a.removePrefix("app:")]?.let { launch(it, null) }
+            else -> when (a.substringBefore(':')) {
+                "app" -> Apps[a.removePrefix("app:")]?.let { launch(it, v) } ?: toast("That app is no longer available")
+                "cut" -> Apps.shortcut(a.removePrefix("cut:"))?.let { startShortcut(it, v) } ?: toast("That shortcut is no longer available")
+                // Opens the dialer with the number filled in, so a stray swipe never places a call.
+                "dial" -> tryStart(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", a.removePrefix("dial:").substringBefore('|'), null)))
+            }
         }
     }
 
@@ -415,6 +463,45 @@ class HomeActivity : Activity() {
     }
 
     private fun openSettings(page: String? = null) = startActivity(Intent(this, SettingsActivity::class.java).putExtra("page", page))
+
+    // endregion
+    // region guest mode and scheduled home screens
+
+    private fun startGuest() {
+        if (!getSystemService(KeyguardManager::class.java).isDeviceSecure) return toast("Set a screen lock on your phone first. It's what ends guest mode")
+        if (GuestView.allowed().isEmpty()) return pickApps("Apps guests can use", GuestView.choices(), emptySet()) { if (it.isNotEmpty()) { Store.setGuestApps(it); startGuest() } }
+        Store.guest = true
+        Apps.privateSpace()?.let { if (!Apps.um.isQuietModeEnabled(it)) lockPrivate() }
+        syncGuest()
+    }
+
+    /** Matches the screen to [Store.guest]. While it's on, nothing else exists to swipe, hold or search. */
+    private fun syncGuest() {
+        val on = Store.guest
+        if (on == (guest != null)) return
+        if (on) {
+            closeAll()
+            guest = GuestView(this, { a, v -> if (a.key in Store.guestApps) launch(a, v) }) {
+                authenticate("End guest mode") { Store.guest = false; syncGuest(); rebuild() }
+            }.also { root.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+        } else { root.removeView(guest); guest = null }
+        for (v in listOf(pager, dots, overlays, shade)) v.visibility = if (on) View.GONE else View.VISIBLE
+        applyInsets()
+    }
+
+    private fun switched() {
+        rebuild(); pager.go(0, false)
+        for (v in listOf(pager, dock)) { v.alpha = 0f; v.animate().alpha(1f).setDuration(420).setInterpolator(Theme.ease).start() }
+    }
+
+    private fun homesMenu() {
+        val all = Store.homes()
+        if (all.isEmpty()) return openSettings("Schedule")
+        val ids = listOf("") + all.map { it.id }
+        AlertDialog.Builder(this).setTitle("Home screen")
+            .setSingleChoiceItems((listOf("Everyday") + all.map { it.name }).toTypedArray(), ids.indexOf(Store.homeId)) { d, n -> d.dismiss(); Store.chooseHome(ids[n]); switched() }
+            .setNeutralButton("Set up times") { _, _ -> openSettings("Schedule") }.setNegativeButton("Cancel", null).show()
+    }
 
     // endregion
     // region overlays
@@ -496,6 +583,7 @@ class HomeActivity : Activity() {
     }
 
     private fun openDrawer(hidden: Boolean, pulled: Boolean = false) {
+        if (Store.guest) return
         val open = { a: AppEntry, v: View -> launch(a, v) }
         val hold = { a: AppEntry, v: View ->
             // Hidden apps get a menu only: dragging one home would reveal it.
@@ -505,7 +593,11 @@ class HomeActivity : Activity() {
         drawer = Drawer(this, if (hidden) Apps::hidden else Apps::visible, if (hidden) "Hidden apps" else null, open, hold,
             search = { closeAll(); openSearch() },
             store = { if (!Apps.openStore(this, it)) toast("Couldn't open the app store") },
-            more = ::appPageSheet) { drawer?.let(::close) }
+            more = ::appPageSheet, close = { drawer?.let(::close) }, items = object : Drawer.Items {
+                override fun icon(i: Item) = iconOf(i)
+                override fun open(i: Item, v: View) = if (i.kind == Kind.FOLDER) openFolder(i, true) else activate(i, v)
+                override fun hold(i: Item, v: View) = drawerMenu(i, v)
+            })
         show(drawer!!, pulled = pulled)
     }
 
@@ -548,10 +640,122 @@ class HomeActivity : Activity() {
             Line("Hidden apps", R.drawable.g_eyeoff) { hiddenPage() },
         )
         val quick = mutableListOf(Quick("Add category", R.drawable.g_plusapps) { ask("New category", "") { if (it.isNotBlank()) fillCategory(it) } })
-        drawer?.cat?.takeIf { it != Drawer.ALL && it != "Work" }?.let { c -> quick += Quick("Edit $c", R.drawable.g_pencil) { fillCategory(c) } }
-        quick += Quick("Search", R.drawable.g_search) { closeAll(); openSearch() }
+        quick += Quick("Add shortcut", R.drawable.g_plus) {
+            pickShortcut { key, name, app -> Store.drawerItems += Item(Kind.SHORTCUT, key, title = name, cat = here() ?: app.category); drawerSaved() }
+        }
+        quick += Quick("Add folder", R.drawable.g_folder) { newDrawerFolder() }
+        here()?.let { c -> rows.add(0, Line("Apps in $c", R.drawable.g_pencil) { fillCategory(c) }) }
         sheet("App page", quick, rows, "App page")
     }
+
+    /** The open category, if it's one that things can be put in. */
+    private fun here() = drawer?.cat?.takeIf { it != Drawer.ALL && it != Drawer.PRIVATE && it != "Work" }
+
+    private fun drawerSaved() { Store.saveDrawer(); drawer?.refresh() }
+
+    /** Apps that could go in [f]: an app sits in one app page folder at a time. */
+    private fun folderChoices(f: Item?): List<AppEntry> {
+        val taken = Store.drawerItems.filter { it !== f }.flatMap { it.children }.map { it.key }.toSet()
+        return Apps.visible().filter { it.profile == Profile.MAIN && it.key !in taken }
+    }
+
+    private fun newDrawerFolder() = ask("New folder", "") { name ->
+        pickApps(name.ifBlank { "Folder" }, folderChoices(null), emptySet()) { keys ->
+            if (keys.isEmpty()) return@pickApps
+            val cat = here() ?: keys.mapNotNull { Apps[it]?.category }.groupingBy { it }.eachCount().maxBy { it.value }.key
+            Store.drawerItems += Item(Kind.FOLDER, title = name.ifBlank { "Folder" }, cat = cat, children = keys.map { Item(Kind.APP, it) }.toMutableList())
+            drawerSaved()
+        }
+    }
+
+    private fun drawerMenu(i: Item, v: View) {
+        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        val out = mutableListOf<Row>()
+        if (i.kind == Kind.FOLDER) out += Row("Choose apps", R.drawable.g_plusapps) {
+            // Hidden apps stay in the folder without being listed.
+            val unseen = i.children.filter { it.key in Store.hidden }
+            pickApps(i.title, folderChoices(i), i.children.map { it.key }.toSet()) { keys ->
+                i.children.clear(); i.children += keys.map { Item(Kind.APP, it) } + unseen
+                if (i.children.isEmpty()) Store.drawerItems.remove(i)
+                drawerSaved()
+            }
+        }
+        out += Row("Rename", R.drawable.g_pencil) { ask("Rename", i.title) { if (it.isNotBlank()) { i.title = it; drawerSaved() } } }
+        if (i.kind == Kind.SHORTCUT) out += Row("Change icon", R.drawable.g_image) { changeIcon(i.key) }
+        out += Row("Add to home", R.drawable.g_home) {
+            layout.placeAnywhere(Item(i.kind, i.key, title = i.title, children = i.children.map { Item(it.kind, it.key) }.toMutableList()), pager.page, cols, rows)
+            save(); toast("Added to home")
+        }
+        out += Row(if (i.kind == Kind.FOLDER) "Remove folder" else "Remove", R.drawable.g_close) { Store.drawerItems.remove(i); drawerSaved(); letGo(this, i) }
+        menu(i.title, rectOf(v), out)
+    }
+
+    // region changing one icon
+
+    private fun changeIcon(key: String) = IconPicker(this, key, {
+        photoFor = key
+        start(Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"), REQ_PHOTO)
+    }) { iconChanged(key) }.show()
+
+    private fun iconChanged(key: String) { shortcutIcons.remove(key); rebuild(); drawer?.refresh(); Apps.reload() }
+
+    /** Keeps only a small square copy, without the photo's location or other details. */
+    private fun usePhoto(key: String, uri: Uri) = Apps.io.execute {
+        val b = try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { d, info, _ ->
+                d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val k = Store.ICON / minOf(info.size.width, info.size.height).toFloat()
+                val w = maxOf(Store.ICON, (info.size.width * k).roundToInt()); val h = maxOf(Store.ICON, (info.size.height * k).roundToInt())
+                d.setTargetSize(w, h)
+                d.crop = Rect((w - Store.ICON) / 2, (h - Store.ICON) / 2, (w + Store.ICON) / 2, (h + Store.ICON) / 2)
+            }
+        } catch (_: Exception) { null }
+        runOnUiThread { if (b == null) toast("Couldn't use that picture") else { Store.setIcon(key, b, true); iconChanged(key) } }
+    }
+
+    // endregion
+    // region swipe up on an icon
+
+    private fun describe(s: String) = when (s.substringBefore(':')) {
+        "" -> "None"
+        "app" -> "Open ${Apps[s.removePrefix("app:")]?.label ?: "missing app"}"
+        "cut" -> Apps.shortcut(s.removePrefix("cut:"))?.let { (it.shortLabel ?: it.longLabel)?.toString() } ?: "Shortcut"
+        "dial" -> "Call ${s.substringAfter('|')}"
+        else -> s
+    }
+
+    private fun chooseSwipe(i: Item) {
+        fun set(s: String) {
+            val old = Item(Kind.APP, swipe = i.swipe)
+            i.swipe = s; save(); letGo(this, old)
+            if (s.isNotEmpty()) toast("Swipe up on ${nameOf(i)}: ${describe(s)}")
+        }
+        val plain = listOf("App page", "Search", "Notifications", "Quick settings", "Lock screen", "Guest mode")
+        val rows = listOf("None", "Call someone…", "Open an app…", "Use an app's shortcut…") + plain
+        AlertDialog.Builder(this).setTitle("Swipe up on ${nameOf(i)}").setItems(rows.toTypedArray()) { _, n ->
+            when (n) {
+                0 -> set("")
+                1 -> { dialFor = i; start(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI), REQ_CONTACT) }
+                2 -> Apps.visible().let { a -> AlertDialog.Builder(this).setTitle("Open an app").setItems(a.map { it.label }.toTypedArray()) { _, k -> set("app:" + a[k].key) }.show() }
+                3 -> pickShortcut { key, _, _ -> set("cut:$key") }
+                else -> set(rows[n])
+            }
+        }.show()
+    }
+
+    /** Android grants access to the one number that was picked, so this needs no contacts permission. */
+    private fun useContact(uri: Uri) {
+        val i = dialFor ?: return toast("Please pick the contact again")
+        dialFor = null
+        val found = try {
+            contentResolver.query(uri, arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) to (it.getString(1) ?: it.getString(0)) else null }
+        } catch (_: Exception) { null } ?: return toast("Couldn't read that contact")
+        i.swipe = "dial:${found.first.replace("|", "")}|${found.second}"; save()
+        toast("Swipe up on ${nameOf(i)}: Call ${found.second}")
+    }
+
+    // endregion
 
     private fun hiddenPage() = authenticate("Show hidden apps") { closeAll(); openDrawer(true) }
 
@@ -595,7 +799,7 @@ class HomeActivity : Activity() {
         return outer
     }
 
-    private fun openFolder(f: Item) {
+    private fun openFolder(f: Item, onPage: Boolean = false) {
         val g = GridLayout(this).apply { columnCount = 4 }
         val w = (resources.displayMetrics.widthPixels - 76.dp) / 4
         for (c in shown(f)) {
@@ -603,11 +807,11 @@ class HomeActivity : Activity() {
             g.addView(IconView(this).apply {
                 icon(iconOf(c), nameOf(c), true, Theme.text, Apps[c.key]?.let(Badges::of) ?: 0, Apps[c.key]?.profile == Profile.PRIVATE)
                 setOnClickListener { activate(c, this) }
-                setOnLongClickListener { startDrag(Drag(c, f, Apps[c.key], this, false)); true }
+                setOnLongClickListener { startDrag(if (onPage) Drag(Item(Kind.APP, c.key), null, Apps[c.key], this, true) else Drag(c, f, Apps[c.key], this, false)); true }
             }, GridLayout.LayoutParams().apply { width = w; height = (Store.iconSize + 40).dp })
         }
         lateinit var p: View
-        p = panel(f.title, ScrollView(this).apply { addView(g) }) { close(p); renameFolder(f) }
+        p = panel(f.title, ScrollView(this).apply { addView(g) }) { close(p); if (onPage) ask("Folder name", f.title) { f.title = it.ifBlank { "Folder" }; drawerSaved() } else renameFolder(f) }
     }
 
     private fun renameFolder(f: Item) = ask("Folder name", f.title) { f.title = it.ifBlank { "Folder" }; save() }
@@ -690,6 +894,8 @@ class HomeActivity : Activity() {
         Line("Wallpaper", R.drawable.g_image) { tryStart(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), "Wallpaper")) },
         Line("App page", R.drawable.g_apps) { openDrawer(false) },
         Line("Gestures", R.drawable.g_gesture) { openSettings("Gestures") },
+        Line("Switch home screen", R.drawable.g_clock) { homesMenu() },
+        Line("Guest mode", R.drawable.g_person) { startGuest() },
     ), null)
 
     private class Quick(val label: String, val icon: Int, val act: () -> Unit)
@@ -765,6 +971,7 @@ class HomeActivity : Activity() {
 
     private fun appMenu(a: AppEntry, item: Item?, parent: Item?, v: View) {
         val out = mutableListOf<Row>()
+        val at = rectOf(v)
         val isHidden = a.key in Store.hidden
         val isLocked = a.key in Store.locked
         for (s in Apps.shortcuts(a)) out += Row((s.shortLabel ?: s.longLabel ?: "Shortcut").toString(), bmp = shortcutIcon(s)) { startShortcut(s, null) }
@@ -779,12 +986,20 @@ class HomeActivity : Activity() {
             if (!isHidden) toast("Hidden. Open with: ${Store.GESTURES.keys.firstOrNull { Store.gesture(it) == "Hidden apps" } ?: "Settings"}")
             rebuild(); drawer?.refresh()
         }
-        out += Row("Rename", R.drawable.g_pencil) { ask("Rename", a.label) { Store.setRename(a.key, it); rebuild(); Apps.reload() } }
-        if (a.profile == Profile.MAIN) out += Row("Change category", R.drawable.g_tag) { chooseCategory(a) }
+        out += Row("Customize", R.drawable.g_pencil) {
+            val more = mutableListOf(
+                Row("Rename", R.drawable.g_pencil) { ask("Rename", a.label) { Store.setRename(a.key, it); rebuild(); Apps.reload() } },
+                Row("Change icon", R.drawable.g_image) { changeIcon(a.key) })
+            if (a.profile == Profile.MAIN) more += Row("Change category", R.drawable.g_tag) { chooseCategory(a) }
+            if (item != null && parent == null) more += swipeRow(item)
+            menu(a.label, at, more)
+        }
         out += Row("App info", R.drawable.g_info) { try { Apps.la.startAppDetailsActivity(a.cn, a.user, null, null) } catch (_: Exception) { } }
         out += Row("Uninstall", R.drawable.g_trash) { uninstall(a) }
-        menu(a.label, rectOf(v), out)
+        menu(a.label, at, out)
     }
+
+    private fun swipeRow(i: Item) = Row(if (i.swipe.isEmpty()) "Swipe up action" else "Swipe up: ${describe(i.swipe)}", R.drawable.g_up) { chooseSwipe(i) }
 
     private fun chooseCategory(a: AppEntry) {
         val names = (Apps.BASE_CATEGORIES + Apps.all.filter { it.profile == Profile.MAIN }.map { it.category }).distinct()
@@ -807,6 +1022,11 @@ class HomeActivity : Activity() {
         d.app?.let { appMenu(it, i.takeUnless { d.isNew }, d.parent, d.source); return }
         val out = mutableListOf<Row>()
         if (i.kind == Kind.FOLDER) out += Row("Rename folder", R.drawable.g_pencil) { renameFolder(i) }
+        if (i.kind == Kind.SHORTCUT) {
+            out += Row("Rename", R.drawable.g_pencil) { ask("Rename", i.title) { if (it.isNotBlank()) { i.title = it; save() } } }
+            out += Row("Change icon", R.drawable.g_image) { changeIcon(i.key) }
+        }
+        if (d.parent == null && (i.kind == Kind.FOLDER || i.kind == Kind.SHORTCUT)) out += swipeRow(i)
         if (i.kind == Kind.STACK) out += Row("Edit stack", R.drawable.g_widget) { openStack(i) }
         if (d.parent == null && (i.isWidgetLike || i.kind == Kind.STACK)) out += Row("Resize", R.drawable.g_resize) { resize(i) }
         if (i.kind == Kind.WIDGET) awm.getAppWidgetInfo(i.widgetId)?.let { info ->
@@ -826,18 +1046,9 @@ class HomeActivity : Activity() {
 
     private fun remove(i: Item, parent: Item?) {
         if (parent != null) layout.takeOut(parent, i) else layout.items.remove(i)
-        release(i)
         layout.dropEmptyPages()
         save()
-    }
-
-    /** Lets go of system resources held by an item that is leaving the home screen. */
-    private fun release(i: Item) {
-        when (i.kind) {
-            Kind.WIDGET -> host.deleteAppWidgetId(i.widgetId)
-            Kind.SHORTCUT -> Apps.unpin(i.key)
-            else -> i.children.forEach(::release)
-        }
+        letGo(this, i)
     }
 
     // endregion
@@ -1045,7 +1256,7 @@ class HomeActivity : Activity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun start(i: Intent, req: Int) = try { startActivityForResult(i, req) } catch (_: Exception) { cancelWidget() }
+    private fun start(i: Intent, req: Int) = try { startActivityForResult(i, req) } catch (_: Exception) { if (req < REQ_PHOTO) cancelWidget() else toast("No app can open that") }
 
     private fun bound(id: Int) {
         val info = awm.getAppWidgetInfo(id) ?: return cancelWidget()
@@ -1085,6 +1296,8 @@ class HomeActivity : Activity() {
         when (req) {
             REQ_BIND -> if (result == RESULT_OK && id != null) bound(id) else cancelWidget()
             REQ_CONFIGURE -> if (result == RESULT_OK) finishWidget() else cancelWidget()
+            REQ_PHOTO -> { val key = photoFor; photoFor = null; val uri = data?.data; if (result == RESULT_OK && key != null && uri != null) usePhoto(key, uri) }
+            REQ_CONTACT -> data?.data?.takeIf { result == RESULT_OK }?.let(::useContact)
         }
     }
 
@@ -1095,5 +1308,7 @@ class HomeActivity : Activity() {
         private const val REQ_BIND = 1
         private const val REQ_CONFIGURE = 2
         private const val REQ_RECONFIGURE = 3
+        private const val REQ_PHOTO = 4
+        private const val REQ_CONTACT = 5
     }
 }

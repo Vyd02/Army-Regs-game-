@@ -77,4 +77,26 @@ class LogicTest {
         l.dropEmptyPages()
         assertEquals(listOf(0, 1, -1), l.items.map { it.page })
     }
+
+    @Test fun vaultOpensOnlyWithTheRightPassword() {
+        val pw = "correct hörse".toCharArray()
+        val b = Vault.lock("{\"quiet\":1}", pw)
+        assertTrue(Vault.isLocked(b) && !Vault.isLocked("{\"quiet\":1}".toByteArray()))
+        assertTrue("quiet" !in b.decodeToString())
+        assertEquals("{\"quiet\":1}", Vault.unlock(b, pw))
+        assertTrue(runCatching { Vault.unlock(b, "wrong password".toCharArray()) }.isFailure)
+        // Any changed byte is noticed, in the header as well as the contents.
+        for (n in listOf(11, 20, 30, b.size - 1)) assertTrue(runCatching { Vault.unlock(b.copyOf().also { it[n] = (it[n] + 1).toByte() }, pw) }.isFailure)
+        assertTrue(!b.contentEquals(Vault.lock("{\"quiet\":1}", pw))) // fresh salt every time
+    }
+
+    @Test fun homeTimes() {
+        val work = Home("a", "Work", setOf(2, 3, 4, 5, 6), 9 * 60, 17 * 60)
+        assertTrue(work.covers(2, 540) && work.covers(6, 1019))
+        assertTrue(!work.covers(2, 539) && !work.covers(2, 1020) && !work.covers(1, 600))
+        val night = Home("b", "Night", setOf(7), 22 * 60, 6 * 60) // Saturday night into Sunday morning
+        assertTrue(night.covers(7, 1380) && night.covers(1, 300))
+        assertTrue(!night.covers(1, 1380) && !night.covers(7, 300) && !night.covers(1, 360))
+        assertTrue(Home("c", "Weekend", setOf(1), 0, 0).covers(1, 1439))
+    }
 }
