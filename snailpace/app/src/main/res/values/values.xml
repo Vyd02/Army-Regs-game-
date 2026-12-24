@@ -1,0 +1,7 @@
+<resources>
+    <string name="service_description">Counts each reel or short you swipe to in Instagram, YouTube, TikTok, Facebook and Snapchat. It only listens for scrolling in those apps. It does not save what is on screen, and it has no internet access.</string>
+    <color name="leaf">#AEE05C</color>
+    <style name="App" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/leaf</item>
+    </style>
+</resources>
