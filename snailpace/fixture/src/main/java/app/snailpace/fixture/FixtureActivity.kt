@@ -4,7 +4,9 @@ import android.app.Activity
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityEvent
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -34,6 +36,13 @@ class FixtureActivity : Activity() {
             else -> ViewPager2(this).apply {
                 orientation = ViewPager2.ORIENTATION_VERTICAL
                 adapter = Pages(ViewGroup.LayoutParams.MATCH_PARENT)
+                // "blind" behaves like an app that does not report which page is showing
+                if (intent.getStringExtra("mode") == "blind") getChildAt(0).accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityEvent(host: View, e: AccessibilityEvent) {
+                        super.onInitializeAccessibilityEvent(host, e)
+                        e.fromIndex = -1; e.toIndex = -1; e.itemCount = -1
+                    }
+                }
             }
         })
     }

@@ -12,7 +12,7 @@ import kotlin.math.abs
 
 /** Listens for scrolling in the tracked apps, works out which scrolls are reels, and counts them. */
 class SnailService : AccessibilityService() {
-    private class Scroll(val time: Long, val from: Int, val vertical: Boolean)
+    private class Scroll(val time: Long, val from: Int, val dy: Int, val vertical: Boolean)
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var store: Store
@@ -21,6 +21,8 @@ class SnailService : AccessibilityService() {
     private var pager: AccessibilityNodeInfo? = null   // the reel pager on screen now
     private var pagerPkg = ""
     private var counter = ReelCounter()
+    private var counted: AccessibilityNodeInfo? = null // the pager [counter] belongs to, kept after it leaves the screen
+    private var pageHeight = 1
     private var misses = 0
 
     private var suspect: AccessibilityNodeInfo? = null // a scrolling view not yet known to be a reel pager
@@ -37,7 +39,7 @@ class SnailService : AccessibilityService() {
         val pkg = e.packageName?.toString() ?: return
         if (e.fromIndex < 0 && e.scrollDeltaX == 0 && e.scrollDeltaY == 0) return // layout pass, nothing moved
         val node = e.source ?: return
-        val s = Scroll(SystemClock.uptimeMillis(), e.fromIndex, abs(e.scrollDeltaY) > abs(e.scrollDeltaX))
+        val s = Scroll(SystemClock.uptimeMillis(), e.fromIndex, e.scrollDeltaY, abs(e.scrollDeltaY) > abs(e.scrollDeltaX))
         if (node == pager) return count(s)
 
         val id = node.viewIdResourceName.orEmpty()
@@ -79,7 +81,9 @@ class SnailService : AccessibilityService() {
     private fun open(node: AccessibilityNodeInfo, pkg: String) {
         pager = node
         pagerPkg = pkg
-        counter = ReelCounter()
+        // Coming back to the same pager keeps its place, so reels already seen are not counted again.
+        if (node != counted) { counted = node; counter = ReelCounter() }
+        pageHeight = Rect().also(node::getBoundsInScreen).height().coerceAtLeast(1)
         misses = 0
         overlay.showBubble(store.total())
         main.removeCallbacks(tick)
@@ -87,7 +91,7 @@ class SnailService : AccessibilityService() {
     }
 
     private fun count(s: Scroll) {
-        val n = counter.onScroll(s.time, s.from)
+        val n = counter.onScroll(s.time, s.from, s.dy / pageHeight.toFloat())
         if (n == 0) return
         store.add(pagerPkg, n)
         val total = store.total()
