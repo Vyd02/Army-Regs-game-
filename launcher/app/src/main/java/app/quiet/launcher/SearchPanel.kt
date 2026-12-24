@@ -82,9 +82,9 @@ class SearchPanel(
         val mine = ++token
         results.removeAllViews(); contacts.removeAllViews()
         val found = if (q.isEmpty()) {
-            val n = Store.launches()
-            // Without launch counting, offer the dock: useful, and records nothing.
-            Apps.visible().filter { (n[it.key] ?: 0) > 0 && it.profile != Profile.PRIVATE }.sortedByDescending { n[it.key] }.take(5)
+            val n = Store.opened()
+            // With no record of use, offer the dock: useful, and records nothing.
+            Apps.visible().filter { it.key in n && it.profile != Profile.PRIVATE }.sortedByDescending { n[it.key] }.take(5)
                 .ifEmpty { Store.layout.on(Item.DOCK).sortedBy { it.x }.mapNotNull { Apps[it.key] }.filter { it.key !in Store.hidden }.take(5) }
         } else Apps.visible().mapNotNull { x -> score(x.label, q)?.let { it to x } }.sortedBy { it.first }.map { it.second }.take(10)
         best = if (q.isEmpty()) null else found.firstOrNull()

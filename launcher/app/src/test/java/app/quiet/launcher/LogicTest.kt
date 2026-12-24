@@ -99,4 +99,19 @@ class LogicTest {
         assertTrue(!night.covers(1, 1380) && !night.covers(7, 300) && !night.covers(1, 360))
         assertTrue(Home("c", "Weekend", setOf(1), 0, 0).covers(1, 1439))
     }
+
+    @Test fun makingRoom() {
+        fun app(x: Int, y: Int, p: Int = 0) = Item(Kind.APP, "$x$y", page = p, x = x, y = y)
+        val a = app(0, 0); val b = app(1, 0); val clock = Item(Kind.CLOCK, x = 0, y = 1, w = 2)
+        val l = Layout(mutableListOf(a, b, clock))
+        fun room(d: Item, x: Int, y: Int, w: Int = 1) = l.makeRoom(0, x, y, w, 1, 2, 3, d)?.map { listOf(it.page, it.x, it.y) }
+        assertEquals(emptyList<Any>(), room(a, 0, 2))
+        assertEquals(listOf(listOf(0, 0, 0)), room(a, 1, 0)) // swap
+        assertEquals(null, room(a, 0, 1)) // an icon doesn't push a widget
+        assertEquals(listOf(listOf(0, 1, 2)), room(app(9, 9), 1, 0)) // from elsewhere: into the nearest gap
+        assertEquals(2, room(clock, 0, 0, 2)!!.distinct().size) // a widget moves both icons, to different cells
+        val docked = app(0, 0, Item.DOCK); l.items += docked
+        assertEquals(listOf(listOf(Item.DOCK, 0, 0)), room(docked, 1, 0))
+        l.items += listOf(app(0, 2), app(1, 2)); assertEquals(null, room(app(9, 9), 1, 0)) // full
+    }
 }

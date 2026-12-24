@@ -71,6 +71,9 @@ class Item(
     }
 }
 
+/** A new place for something that has to make way. */
+class Move(val item: Item, val page: Int, val x: Int, val y: Int)
+
 /** Pure layout rules, kept free of Android views so they can be unit tested. */
 class Layout(val items: MutableList<Item> = mutableListOf()) {
     fun on(page: Int) = items.filter { it.page == page }
@@ -91,6 +94,27 @@ class Layout(val items: MutableList<Item> = mutableListOf()) {
             if (d < bestD && free(page, x, y, w, h, cols, rows, except)) { best = x to y; bestD = d }
         }
         return best
+    }
+
+    /**
+     * What has to move for [dragged] to land at (x, y): nothing, a straight swap, or a shuffle into free cells.
+     * Null if it can't be done, or if something bigger than [dragged] is in the way.
+     */
+    fun makeRoom(page: Int, x: Int, y: Int, w: Int, h: Int, cols: Int, rows: Int, dragged: Item): List<Move>? {
+        if (x < 0 || y < 0 || x + w > cols || y + h > rows) return null
+        val hit = items.filter { it !== dragged && it.page == page && it.overlaps(x, y, w, h) }
+        if (hit.isEmpty()) return emptyList()
+        if (hit.any { it.w > w || it.h > h }) return null
+        val one = hit.singleOrNull()
+        if (one != null && dragged in items && !(dragged.page == page && dragged.overlaps(x, y, w, h)) &&
+            (dragged.page != Item.DOCK || one.isIconLike || one.kind == Kind.FOLDER)) return listOf(Move(one, dragged.page, dragged.x, dragged.y))
+        val rest = Layout(items.filter { it !== dragged && it !in hit && it.page == page }.toMutableList())
+        rest.items += Item(dragged.kind, page = page, x = x, y = y, w = w, h = h)
+        return hit.map { i ->
+            val (nx, ny) = rest.nearest(page, i.x, i.y, i.w, i.h, cols, rows) ?: return null
+            rest.items += Item(i.kind, page = page, x = nx, y = ny, w = i.w, h = i.h)
+            Move(i, page, nx, ny)
+        }
     }
 
     /** Puts [item] on the first page from [from] with room, adding a page if needed. */
@@ -344,7 +368,8 @@ object Store {
     var edgeLight by Pref(true)
     var blur by Pref(false)
     var immersive by Pref(false)
-    var sort by Pref("A to Z")
+    var sort by Pref("Last used")
+    val SORTS = listOf("Last used", "A to Z", "Most used", "Newest")
     var categoriesOn by Pref(true)
     var countLaunches by Pref(false)
     var searchContacts by Pref(false)
@@ -390,10 +415,17 @@ object Store {
 
     fun launches(): Map<String, Int> = map("launches").let { o -> o.keys().asSequence().associateWith { o.optInt(it) } }
     fun countLaunch(key: String) {
-        if (!countLaunches) return
-        val o = map("launches")
-        sp.edit().putString("launches", o.put(key, o.optInt(key) + 1).toString())
-            .putString("opened", map("opened").put(key, System.currentTimeMillis()).toString()).apply()
+        if (!remembersUse) return
+        countSince()
+        val e = sp.edit().putString("opened", map("opened").put(key, System.currentTimeMillis()).toString())
+        if (countLaunches) map("launches").let { e.putString("launches", it.put(key, it.optInt(key) + 1).toString()) }
+        e.apply()
+    }
+    /** Whether the time each app was last opened is kept, on this phone only. */
+    val remembersUse get() = countLaunches || sort == "Last used"
+    /** Forgets whatever the current settings no longer need. */
+    fun tidyUsage() {
+        if (!remembersUse) clearLaunches() else if (!countLaunches) sp.edit().remove("launches").apply()
     }
     fun clearLaunches() = sp.edit().remove("launches").remove("opened").remove("countSince").apply()
 

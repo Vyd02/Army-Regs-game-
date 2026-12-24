@@ -11,8 +11,8 @@ android {
         applicationId = "app.quiet.launcher"
         minSdk = 34 // the Pixel 9 Pro shipped with Android 14
         targetSdk = 36
-        versionCode = 6
-        versionName = "4.0"
+        versionCode = 7
+        versionName = "4.1"
     }
 
     // The signing key never goes in the repository. See README.

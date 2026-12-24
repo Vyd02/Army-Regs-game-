@@ -168,7 +168,8 @@ class SettingsActivity : Activity() {
         toggle("App names", null, Store::labelsDrawer)
         toggle("Category bar", null, Store::categoriesOn)
         toggle("Show all apps in the bar", null, Store::allTab)
-        choice("Sort", Store::sort, listOf("A to Z", "Most used", "Newest")) {
+        choice("Sort", Store::sort, Store.SORTS) {
+            Store.tidyUsage()
             if (Store.sort == "Most used" && !Store.countLaunches) toast("Turn on “Count app launches” for this to work")
             Apps.reload()
         }
@@ -180,7 +181,7 @@ class SettingsActivity : Activity() {
             row(g, if (v.startsWith("app:")) Apps[v.removePrefix("app:")]?.label ?: "Missing app" else v) {
                 pick(g, Store.ACTIONS) { n ->
                     if (n == Store.ACTIONS.lastIndex) {
-                        val apps = Apps.visible()
+                        val apps = Apps.byName()
                         pick("Open an app", apps.map { it.label }) { Store.setGesture(g, "app:" + apps[it].key) }
                     } else Store.setGesture(g, Store.ACTIONS[n])
                 }
@@ -199,9 +200,9 @@ class SettingsActivity : Activity() {
         group()
         toggle("Block screenshots of home", "Also blanks the launcher in screen recordings and casts", Store::secureWindow)
         toggle("Count app launches", "For “Most used”, search suggestions and App cleanup. Off by default", Store::countLaunches) {
-            if (!Store.countLaunches) Store.clearLaunches() else Store.countSince()
+            if (Store.countLaunches) Store.countSince() else Store.tidyUsage()
         }
-        if (Store.countLaunches) row("Clear launch counts", null) { Store.clearLaunches(); Apps.reload(); toast("Cleared") }
+        if (Store.remembersUse) row("Clear app use", "Forgets when and how often you opened each app from Quiet") { Store.clearLaunches(); Apps.reload(); toast("Cleared") }
         group()
         toggle("Search contacts", "Reads contacts on this phone only", Store::searchContacts) {
             if (Store.searchContacts && checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED)
@@ -353,7 +354,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun cleanup() {
-        if (!Store.countLaunches) {
+        if (!Store.remembersUse) {
             note("To know what you don't use, Quiet has to note when you open each app. That stays on this phone, is left out of backups, and can be cleared at any time.")
             group()
             toggle("Count app launches", "Off by default", Store::countLaunches) { Store.countSince() }
@@ -460,7 +461,7 @@ class SettingsActivity : Activity() {
     private fun open(i: Intent) { try { startActivity(i) } catch (_: Exception) { toast("Couldn't open that settings page") } }
 
     private fun hidden() {
-        val apps = Apps.all
+        val apps = Apps.all.sortedBy { it.label.lowercase() }
         val on = BooleanArray(apps.size) { apps[it].key in Store.hidden }
         AlertDialog.Builder(this).setTitle("Hidden apps")
             .setMultiChoiceItems(apps.map { it.label }.toTypedArray(), on) { _, n, _ -> Store.toggle("hidden", apps[n].key) }

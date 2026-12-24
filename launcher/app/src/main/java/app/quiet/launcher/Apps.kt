@@ -107,16 +107,7 @@ object Apps {
                     catch (_: Exception) { /* app vanished mid-load; the callback reloads */ }
                 }
             }
-            val collator = Collator.getInstance()
-            val counts = Store.launches()
-            val sorted = list.sortedWith(when (Store.sort) {
-                "Most used" -> compareByDescending<AppEntry> { counts[it.key] ?: 0 }.thenBy(collator) { it.label }
-                "Newest" -> compareByDescending { it.info.firstInstallTime }
-                else -> Comparator { a, b ->
-                    // '#' first, matching the letter index.
-                    compareValuesBy(a, b) { it.letter != '#' }.takeIf { it != 0 } ?: collator.compare(a.label, b.label)
-                }
-            })
+            val sorted = order(list)
             main.post {
                 if (gen != generation) return@post
                 all = sorted
@@ -126,6 +117,30 @@ object Apps {
             }
         }
     }
+
+    private fun order(list: List<AppEntry>): List<AppEntry> {
+        val collator = Collator.getInstance()
+        val name = compareBy<AppEntry, String>(collator) { it.label }
+        return list.sortedWith(when (Store.sort) {
+            "Last used" -> { val at = Store.opened() + privateUse.toMap(); compareByDescending<AppEntry> { at[it.key] ?: 0L }.then(name) }
+            "Most used" -> { val n = Store.launches(); compareByDescending<AppEntry> { n[it.key] ?: 0 }.then(name) }
+            "Newest" -> compareByDescending { it.info.firstInstallTime }
+            // '#' first, matching the letter index.
+            else -> compareBy<AppEntry> { it.letter != '#' }.then(name)
+        })
+    }
+
+    /** Private Space use is held in memory only, so nothing about those apps is written down. */
+    private val privateUse = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun opened(a: AppEntry) {
+        if (a.profile == Profile.PRIVATE) { if (Store.sort == "Last used") privateUse[a.key] = System.currentTimeMillis() }
+        else Store.countLaunch(a.key)
+        all = order(all)
+    }
+
+    /** For lists you look something up in. */
+    fun byName(): List<AppEntry> = visible().sortedWith(compareBy(Collator.getInstance()) { it.label })
 
     private fun profileOf(user: UserHandle): Profile {
         if (user == Process.myUserHandle()) return Profile.MAIN

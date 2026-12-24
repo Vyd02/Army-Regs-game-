@@ -141,66 +141,94 @@ class ScreenTest {
         }
     }
 
-    /** Android's drag service isn't available here, so this feeds the drag listener directly. */
-    private fun drag(a: HomeActivity, item: Item, parent: Item?, app: AppEntry?, source: View, path: List<Pair<Float, Float>>) {
-        val k = Class.forName("app.quiet.launcher.HomeActivity\$Drag").declaredConstructors.first { it.parameterCount == 5 }.apply { isAccessible = true }
-        val d = k.newInstance(item, parent, app, source, item !in Store.layout.items && parent == null)
-        HomeActivity::class.java.getDeclaredField("drag").apply { isAccessible = true }.set(a, d)
-        val on = HomeActivity::class.java.getDeclaredMethod("onDrag", android.view.DragEvent::class.java).apply { isAccessible = true }
-        fun send(act: Int, x: Float, y: Float) {
-            val e = org.mockito.Mockito.mock(android.view.DragEvent::class.java)
-            org.mockito.Mockito.`when`(e.action).thenReturn(act); org.mockito.Mockito.`when`(e.x).thenReturn(x)
-            org.mockito.Mockito.`when`(e.y).thenReturn(y); org.mockito.Mockito.`when`(e.localState).thenReturn(d)
-            on.invoke(a, e)
+    /** A real finger: press, hold until the long press fires, move along [path], lift. */
+    private fun hold(r: View, path: List<Pair<Float, Float>>, lift: Boolean = true) {
+        val t = android.os.SystemClock.uptimeMillis()
+        fun send(a: Int, p: Pair<Float, Float>) = MotionEvent.obtain(t, android.os.SystemClock.uptimeMillis(), a, p.first, p.second, 0).let { r.dispatchTouchEvent(it); it.recycle() }
+        fun wait(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
+        send(MotionEvent.ACTION_DOWN, path[0]); wait(700)
+        for ((a, b) in path.zipWithNext()) for (i in 1..8) {
+            send(MotionEvent.ACTION_MOVE, a.first + (b.first - a.first) * i / 8 to a.second + (b.second - a.second) * i / 8); wait(16)
         }
-        send(android.view.DragEvent.ACTION_DRAG_STARTED, 0f, 0f)
-        for ((x, y) in path) { send(android.view.DragEvent.ACTION_DRAG_LOCATION, x, y); shadowOf(Looper.getMainLooper()).idleFor(50, TimeUnit.MILLISECONDS) }
-        send(android.view.DragEvent.ACTION_DROP, path.last().first, path.last().second)
-        send(android.view.DragEvent.ACTION_DRAG_ENDED, 0f, 0f)
-        settle()
+        if (lift) { wait(250); send(MotionEvent.ACTION_UP, path.last()); settle() } else wait(300)
     }
 
     @Test fun dragAndDrop() {
         val c = Robolectric.buildActivity(HomeActivity::class.java); c.setup(); settle()
-        val a = c.get(); val r = a.window.decorView; val l = Store.layout
+        val a = c.get(); val r = a.window.decorView; val l = Store.layout; bars(r)
         l.items.clear()
-        val ak = Apps.all
+        val ak = Apps.byName()
         val one = Item(Kind.APP, ak[0].key, x = 0, y = 6); val two = Item(Kind.APP, ak[1].key, x = 2, y = 6)
         val w1 = Item(Kind.CLOCK, x = 0, y = 0, w = 5, h = 2); val w2 = Item(Kind.CLOCK, x = 0, y = 2, w = 4, h = 2)
         l.items += listOf(one, two, w1, w2)
         Store.revision++; c.pause().resume(); settle()
         fun grid() = all(r, CellGrid::class.java).first()
-        fun at(x: Int, y: Int) = grid().let { (it.paddingLeft + (x + .5f) * it.cw) to (it.paddingTop + (y + .5f) * it.ch) }
+        /** Middle of a cell, or off to one side of it. */
+        fun at(x: Int, y: Int, side: Float = 0f) = grid().let { (it.paddingLeft + (x + .5f + side) * it.cw) to (it.paddingTop + (y + .5f) * it.ch) }
         fun view(i: Item) = all(r, CellGrid::class.java).firstNotNullOf { it.find(i) }
+        fun texts() = all(r, TextView::class.java).map { it.text.toString() }
 
-        // Move an app to a free cell.
-        drag(a, one, null, ak[0], view(one), listOf(at(0, 6), at(2, 5), at(4, 5)))
-        assertEquals(4 to 5, one.x to one.y)
-        // Drop it on another app to make a folder, then pull it out again.
-        drag(a, one, null, ak[0], view(one), listOf(at(4, 5), at(2, 6)))
-        val f = l.at(0, 2, 6)!!; assertEquals(Kind.FOLDER, f.kind); assertEquals(listOf(two, one), f.children)
-        drag(a, one, f, ak[0], view(f), listOf(at(2, 6), at(1, 5)))
-        assertEquals(1 to 5, one.x to one.y); assertEquals(two, l.at(0, 2, 6))
+        // Holding opens the menu; moving on closes it and carries the app.
+        hold(r, listOf(at(0, 6)))
+        assertTrue("Lock with fingerprint" in texts()); assertEquals(0 to 6, one.x to one.y); shot(r, "6-menu")
+        call(a, "closeAll"); settle()
+        hold(r, listOf(at(0, 6), at(2, 5), at(4, 5)))
+        assertTrue("Lock with fingerprint" !in texts()); assertEquals(4 to 5, one.x to one.y)
+        // Dropped beside the middle of a taken cell, the two trade places. Nothing else moves.
+        hold(r, listOf(at(4, 5), at(2, 6, .32f)), lift = false); shot(r, "6-drag")
+        val up = at(2, 6, .32f); val now = android.os.SystemClock.uptimeMillis()
+        MotionEvent.obtain(now, now, MotionEvent.ACTION_UP, up.first, up.second, 0).let { r.dispatchTouchEvent(it); it.recycle() }; settle()
+        assertEquals(2 to 6, one.x to one.y); assertEquals(4 to 5, two.x to two.y)
+        assertTrue(view(two).let { it.translationX == 0f && it.alpha == 1f })
+        // Squarely on top makes a folder; then pull it out again by finger.
+        hold(r, listOf(at(4, 5), at(2, 6)))
+        val f = l.at(0, 2, 6)!!; assertEquals(Kind.FOLDER, f.kind); assertEquals(listOf(one, two), f.children)
+        view(f).performClick(); settle()
+        val inside = all(r, IconView::class.java).last { it.contentDescription == ak[1].label }.let { v -> IntArray(2).also(v::getLocationInWindow).let { it[0] + v.width / 2f to it[1] + v.height / 2f } }
+        hold(r, listOf(inside, at(1, 5)))
+        assertEquals(1 to 5, two.x to two.y); assertEquals(one, l.at(0, 2, 6))
         // Widgets into a stack, flip it, and back out.
-        drag(a, w2, null, null, view(w2), listOf(at(1, 2), at(1, 0)))
+        hold(r, listOf(at(1, 2), at(1, 0)))
         val s = l.at(0, 1, 0)!!; assertEquals(Kind.STACK, s.kind); assertEquals(5, s.w)
         val p = at(4, 0); swipe(r, p.first, p.second + 150, p.first, p.second - 150)
         assertEquals(1, (view(s) as WidgetFrame).index)
-        drag(a, w2, s, null, view(s), listOf(at(1, 0), at(2, 3)))
+        call(a, "openStack", s); settle()
+        val row = all(r, TextView::class.java).last { it.text == "Clock" }.let { v -> IntArray(2).also(v::getLocationInWindow).let { it[0] + v.width / 2f to it[1] + v.height / 2f } }
+        hold(r, listOf(row, at(2, 3)))
         assertTrue(w1 in l.items && w2 in l.items && s !in l.items)
-        // New app from the app page into the dock, and removal through the top bar.
-        val new = Item(Kind.APP, ak[5].key)
-        val dock = all(r, CellGrid::class.java).last(); val dy = r.height - 60f * density
-        drag(a, new, null, ak[5], dock, listOf(at(2, 5), dock.left + dock.cw * 1.5f to dy))
-        assertEquals(Item.DOCK, new.page); assertEquals(1, new.x)
-        drag(a, new, null, ak[5], view(new), listOf(dock.left + dock.cw * 1.5f to dy, at(2, 3), 60f * density to 20f * density))
+        // From the app page into the dock, and removal through the top bar.
+        val dock = all(r, CellGrid::class.java).last(); val slot = dock.left + dock.cw * 1.5f to dock.top + dock.ch / 2
+        call(a, "openDrawer", false, false); settle(); bars(r)
+        val src = all(all(r, Drawer::class.java).single(), IconView::class.java).first()
+        val from = IntArray(2).also(src::getLocationInWindow).let { it[0] + src.width / 2f to it[1] + src.height / 2f }; val name = src.contentDescription
+        hold(r, listOf(from, at(2, 4), slot))
+        val new = l.on(Item.DOCK).single(); assertEquals(1, new.x); assertEquals(name, Apps[new.key]!!.label); assertEquals(0, all(r, Drawer::class.java).size)
+        hold(r, listOf(slot, at(2, 3), 60f * density to 60f * density))
         assertTrue(new !in l.items)
         for (i in l.items) assertTrue(l.items.none { it !== i && it.page == i.page && it.overlaps(i.x, i.y, i.w, i.h) })
-        // Holding without moving opens the menu.
-        drag(a, one, null, ak[0], view(one), listOf(at(1, 5)))
-        assertTrue(all(r, TextView::class.java).any { it.text == "Lock with fingerprint" })
-        shot(r, "6-menu")
+        // A cancelled touch puts everything back and leaves nothing stuck.
+        val was = l.toJson().toString()
+        hold(r, listOf(one.let { at(it.x, it.y) }, at(4, 4)), lift = false)
+        MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0).let { r.dispatchTouchEvent(it); it.recycle() }; settle()
+        assertEquals(was, l.toJson().toString()); assertEquals(1f, view(one).alpha)
+        // A locked layout says so, and the menu can unlock it.
+        Store.layoutLocked = true
+        hold(r, listOf(at(one.x, one.y), at(4, 4))); assertEquals(was, l.toJson().toString()); assertTrue("Unlock layout" in texts())
+        assertTrue("locked" in org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
         c.pause().stop().destroy()
+    }
+
+    @Test fun sortsByLastUsed() {
+        fun top(n: Int) = Apps.visible().take(n).map { it.label }
+        assertEquals("Last used", Store.sort); assertEquals("Amazon", top(1).single()) // alphabetical until something is opened
+        for (n in listOf("Maps", "Signal", "YouTube", "Maps")) { Apps.opened(Apps[key(n)]!!); Thread.sleep(3) }
+        assertEquals(listOf("Maps", "YouTube", "Signal", "Amazon"), top(4))
+        Apps.reload(); settle(); assertEquals(listOf("Maps", "YouTube", "Signal", "Amazon"), top(4))
+        assertTrue(Store.launches().isEmpty()) // times only, unless counting is on
+        assertEquals("Amazon", Apps.byName().first().label)
+        Apps.opened(AppEntry(Apps.all[0].info, 10, Profile.PRIVATE, Apps.all[0].icon, "x")); assertTrue(Store.opened().keys.none { it.endsWith("#10") })
+        Store.sort = "A to Z"; Store.tidyUsage(); assertTrue(Store.opened().isEmpty())
+        Apps.opened(Apps[key("Maps")]!!); assertTrue(Store.opened().isEmpty()); assertEquals("Amazon", top(1).single())
     }
 
     /** Same bars as the phone: 52dp status bar with camera, 24dp gesture bar, optional keyboard. */
@@ -496,7 +524,7 @@ class ScreenTest {
         fun page(p: String?, name: String) { open.invoke(a, p); settle(); shot(v, name) }
         page("Privacy check", "v4-check"); page("check:Location", "v4-topic")
         Store.addHome("Work", true); page("Schedule", "v4-schedule")
-        page("App cleanup", "v4-cleanup0")
+        Store.sort = "A to Z"; page("App cleanup", "v4-cleanup0")
         // Counting began 100 days ago; Maps was opened just now, Chess 95 days ago.
         Store.countLaunches = true; val now = System.currentTimeMillis(); val day = 86_400_000L
         Store.sp.edit().putLong("countSince", now - 100 * day).putString("opened", org.json.JSONObject().put(key("Maps"), now).put(key("Chess"), now - 95 * day).toString()).commit()

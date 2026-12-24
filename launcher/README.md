@@ -6,7 +6,7 @@ A private home screen for the Pixel 9 Pro (Android 14 and newer). Plain Kotlin o
 
 - **No internet permission.** Android refuses the app any network connection. A test fails the build's test run if that permission ever appears.
 - No accounts, ads, analytics or crash reporting. Excluded from Google cloud backup and device transfer.
-- Launch counting is off by default. When on, how often and when you last opened each app stays on the phone, is left out of backups, and can be cleared.
+- The app page sorts by last used, so Quiet notes when you last opened each app from it. That stays on the phone, is left out of backups, and can be cleared (Settings, Privacy). Choose another sort order to stop it. Counting how often you open apps is separate and off by default. Private Space use is kept in memory only.
 - Badges keep only a count per app, in memory. Notification text is never read by the code, though Android's notification access would allow it.
 - The lock-screen gesture uses an accessibility service that receives no events and cannot read the screen.
 - Hidden apps and app locks use the phone's own fingerprint or screen lock. No PIN is stored.
@@ -21,7 +21,7 @@ Limits worth knowing: guest mode controls this launcher only. The recents screen
 
 - **Guest mode** (hold the home screen, or assign it to a gesture): only the apps you picked, until you unlock with your fingerprint or screen lock. It survives a restart and locks Private Space.
 - **Schedule**: extra home screens, each with its own pages and dock, that take over on chosen days and times.
-- **App cleanup**: apps you installed but haven't opened from Quiet in 30, 90 or 180 days. Needs launch counting.
+- **App cleanup**: apps you installed but haven't opened from Quiet in 30, 90 or 180 days. Uses the last-opened times.
 - **Swipe up on an icon**: open the dialer with a chosen contact, another app, a shortcut or a launcher action. Set it under Customize in the icon's menu.
 - **Own icons and names**: a photo, a symbol on a color, or anything from an installed icon pack.
 - **Folders and shortcuts on the app page**, from its three-dot menu.

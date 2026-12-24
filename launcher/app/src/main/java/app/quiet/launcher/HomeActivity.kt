@@ -11,7 +11,6 @@ import android.app.WallpaperManager
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
-import android.content.ClipData
 import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.graphics.Bitmap
@@ -29,7 +28,6 @@ import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.SizeF
-import android.view.DragEvent
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -78,10 +76,31 @@ fun letGo(c: android.content.Context, i: Item) {
 class HomeActivity : Activity() {
     /** What is being dragged: a new app or an existing item, possibly from inside a folder or stack. */
     private class Drag(val item: Item, val parent: Item?, val app: AppEntry?, val source: View, val isNew: Boolean) {
-        var x0 = -1f; var y0 = -1f; var moved = false
+        var x0 = 0f; var y0 = 0f; var moved = false; var refused = false
+        /** From the finger to the middle of the thing being carried. */
+        var dx = 0f; var dy = 0f
     }
 
-    private lateinit var root: FrameLayout
+    /** Hands the finger to a drag as soon as one starts, whatever view it began on. */
+    private inner class Root : FrameLayout(this@HomeActivity) {
+        override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+            lastX = e.x; lastY = e.y
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) touching = true
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) touching = false
+            val d = drag ?: return super.dispatchTouchEvent(e)
+            onDrag(d, e)
+            return true
+        }
+
+        /** Tells the view under the finger that its touch is over. */
+        fun releaseTouch() {
+            val t = android.os.SystemClock.uptimeMillis()
+            val c = MotionEvent.obtain(t, t, MotionEvent.ACTION_CANCEL, lastX, lastY, 0)
+            super.dispatchTouchEvent(c); c.recycle()
+        }
+    }
+
+    private lateinit var root: Root
     private lateinit var pager: Pager
     private lateinit var dots: PageDots
     private lateinit var dock: CellGrid
@@ -135,7 +154,7 @@ class HomeActivity : Activity() {
         Theme.update(wallpaper.getWallpaperColors(WallpaperManager.FLAG_SYSTEM))
         wallpaper.addOnColorsChangedListener(colorListener, Apps.main)
 
-        root = FrameLayout(this).apply { clipChildren = false }
+        root = Root().apply { clipChildren = false }
         pager = Pager(this, ::gesture, ::homeMenu)
         dots = PageDots(this)
         dock = CellGrid(this, Store.dockColumns, 1)
@@ -170,7 +189,6 @@ class HomeActivity : Activity() {
                 if (dist > root.height * .16f || speed > 900) { arrive(d); stageTo(1f) } else close(d)
             }
         }
-        root.setOnDragListener { _, e -> onDrag(e) }
         root.setOnApplyWindowInsetsListener { _, i ->
             val s = i.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             insets = Rect(s.left, s.top, s.right, s.bottom)
@@ -195,7 +213,7 @@ class HomeActivity : Activity() {
         super.onStart(); try { host.startListening() } catch (_: Exception) { }
         registerReceiver(clock, android.content.IntentFilter(Intent.ACTION_TIME_TICK).apply { addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED) }, RECEIVER_NOT_EXPORTED)
     }
-    override fun onStop() { super.onStop(); unregisterReceiver(clock); try { host.stopListening() } catch (_: Exception) { } }
+    override fun onStop() { super.onStop(); cancelDrag(); unregisterReceiver(clock); try { host.stopListening() } catch (_: Exception) { } }
 
     override fun onResume() {
         super.onResume()
@@ -297,6 +315,7 @@ class HomeActivity : Activity() {
     }
 
     private fun rebuild() {
+        if (drag?.moved == true) return // every way a drag ends rebuilds
         builtRevision = Store.revision
         val pages = layout.pageCount()
         val at = pager.page
@@ -398,7 +417,7 @@ class HomeActivity : Activity() {
 
     private fun launch(a: AppEntry, v: View?) {
         val go = {
-            Store.countLaunch(a.key)
+            if (!Store.guest) Apps.opened(a)
             val r = Rect().also { v?.getGlobalVisibleRect(it) }
             val o = v?.takeIf { it.isAttachedToWindow }?.let { ActivityOptions.makeScaleUpAnimation(it, 0, 0, it.width, it.height).toBundle() }
             try { Apps.la.startMainActivity(a.cn, a.user, r, o) } catch (_: Exception) { toast("Couldn't open ${a.label}") }
@@ -630,9 +649,9 @@ class HomeActivity : Activity() {
             Line("Category bar", R.drawable.g_bar, { Store.categoriesOn }) { Store.categoriesOn = !Store.categoriesOn; drawer?.refresh() },
             Line("Show all apps in the bar", R.drawable.g_apps, { Store.allTab }) { Store.allTab = !Store.allTab; drawer?.refresh() },
             Line("Sorting", R.drawable.g_sort) {
-                val o = listOf("A to Z", "Most used", "Newest")
+                val o = Store.SORTS
                 AlertDialog.Builder(this).setTitle("Sorting").setSingleChoiceItems(o.toTypedArray(), o.indexOf(Store.sort)) { d, n ->
-                    Store.sort = o[n]; if (n == 1 && !Store.countLaunches) toast("Turn on “Count app launches” in Privacy for this to work")
+                    Store.sort = o[n]; Store.tidyUsage(); if (o[n] == "Most used" && !Store.countLaunches) toast("Turn on “Count app launches” in Privacy for this to work")
                     Apps.reload(); d.dismiss()
                 }.show()
             },
@@ -736,7 +755,7 @@ class HomeActivity : Activity() {
             when (n) {
                 0 -> set("")
                 1 -> { dialFor = i; start(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI), REQ_CONTACT) }
-                2 -> Apps.visible().let { a -> AlertDialog.Builder(this).setTitle("Open an app").setItems(a.map { it.label }.toTypedArray()) { _, k -> set("app:" + a[k].key) }.show() }
+                2 -> Apps.byName().let { a -> AlertDialog.Builder(this).setTitle("Open an app").setItems(a.map { it.label }.toTypedArray()) { _, k -> set("app:" + a[k].key) }.show() }
                 3 -> pickShortcut { key, _, _ -> set("cut:$key") }
                 else -> set(rows[n])
             }
@@ -994,10 +1013,13 @@ class HomeActivity : Activity() {
             if (item != null && parent == null) more += swipeRow(item)
             menu(a.label, at, more)
         }
+        if (Store.layoutLocked) out += unlockRow()
         out += Row("App info", R.drawable.g_info) { try { Apps.la.startAppDetailsActivity(a.cn, a.user, null, null) } catch (_: Exception) { } }
         out += Row("Uninstall", R.drawable.g_trash) { uninstall(a) }
         menu(a.label, at, out)
     }
+
+    private fun unlockRow() = Row("Unlock layout", R.drawable.g_unlock) { Store.layoutLocked = false; toast("Layout unlocked. Hold and drag to move things") }
 
     private fun swipeRow(i: Item) = Row(if (i.swipe.isEmpty()) "Swipe up action" else "Swipe up: ${describe(i.swipe)}", R.drawable.g_up) { chooseSwipe(i) }
 
@@ -1033,6 +1055,7 @@ class HomeActivity : Activity() {
             if (info.configure != null && info.widgetFeatures and AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE != 0)
                 out += Row("Widget settings", R.drawable.g_gear) { configure(i.widgetId, REQ_RECONFIGURE) }
         }
+        if (Store.layoutLocked) out += unlockRow()
         out += Row("Remove", R.drawable.g_close) { remove(i, d.parent) }
         menu(nameOf(i).ifEmpty { "Widget stack" }, rectOf(d.source), out)
     }
@@ -1055,7 +1078,6 @@ class HomeActivity : Activity() {
     // region drag and drop
 
     private var flipDir = 0
-    private var grabX = 0f; private var grabY = 0f
     private val flipper = Runnable {
         if (drag == null) return@Runnable
         if (flipDir > 0 && pager.page == pager.childCount - 1) {
@@ -1068,90 +1090,122 @@ class HomeActivity : Activity() {
         flipDir = 0
     }
 
+    private var touching = false
+    private var lastX = 0f; private var lastY = 0f
+    private var shadow: ImageView? = null
+
+    /** A held icon or widget: its menu opens at once, and moving the finger picks it up instead. */
     private fun startDrag(d: Drag) {
         if (drag != null) return
-        drag = d
-        d.source.isPressed = false
         d.source.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        // Local state only, no DRAG_FLAG_GLOBAL: other apps never see this drag.
-        val ok = d.source.startDragAndDrop(ClipData.newPlainText("", ""), View.DragShadowBuilder(d.source), d, 0)
-        if (!ok) { drag = null; itemMenu(d) }
+        itemMenu(d)
+        // Held by an accessibility service, not a finger: the menu is all there is.
+        if (!touching) return
+        val r = rectOf(d.source)
+        d.x0 = lastX; d.y0 = lastY; d.dx = r.exactCenterX() - lastX; d.dy = r.exactCenterY() - lastY
+        drag = d
+        root.releaseTouch() // from here on the finger belongs to the drag
     }
 
-    private fun onDrag(e: DragEvent): Boolean {
-        val d = drag ?: return false
-        when (e.action) {
-            DragEvent.ACTION_DRAG_STARTED -> return e.localState === d
-            DragEvent.ACTION_DRAG_LOCATION -> dragTo(d, e.x, e.y)
-            DragEvent.ACTION_DROP -> {
-                root.removeCallbacks(flipper)
-                val moved = d.moved
-                endDrag(d)
-                if (moved) drop(d, e.x, e.y) else itemMenu(d)
-            }
-            DragEvent.ACTION_DRAG_ENDED -> { root.removeCallbacks(flipper); endDrag(d); rebuild() }
+    private fun onDrag(d: Drag, e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> dragTo(d, e.x, e.y)
+            MotionEvent.ACTION_UP -> { endDrag(d); if (d.moved) drop(d, e.x, e.y) }
+            MotionEvent.ACTION_CANCEL -> cancelDrag()
         }
-        return true
     }
+
+    private fun cancelDrag() { drag?.let { endDrag(it); if (it.moved) rebuild() } }
 
     private fun endDrag(d: Drag) {
-        if (drag == null) return
         drag = null
+        root.removeCallbacks(flipper); flipDir = 0
+        shadow?.let(root::removeView); shadow = null
         d.source.alpha = 1f
         dropBar.visibility = View.GONE
-        grids().forEach { it.clearGhost() }
+        preview(null)
+    }
+
+    private fun pickUp(d: Drag) {
+        d.moved = true
+        val v = d.source
+        val pic = try { Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888).also { v.draw(android.graphics.Canvas(it)) } } catch (_: Exception) { null }
+        shadow = ImageView(this).apply {
+            if (pic != null) setImageBitmap(pic) else background = Glass(24.dp.toFloat(), .3f) // some widgets can't be drawn into a picture
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            scaleX = 1f; scaleY = 1f
+            animate().scaleX(1.08f).scaleY(1.08f).setDuration(160).start()
+        }
+        root.addView(shadow, FrameLayout.LayoutParams(v.width, v.height))
+        closeAll()
+        if (!d.isNew && d.parent == null) v.alpha = .15f
+        showDropBar(d)
     }
 
     private fun dragTo(d: Drag, x: Float, y: Float) {
-        if (d.x0 < 0) { d.x0 = x; d.y0 = y; return }
         if (!d.moved) {
-            if (hypot(x - d.x0, y - d.y0) < 20.dp || Store.layoutLocked) return
-            d.moved = true
-            // The shadow is centered on the finger.
-            grabX = 0f; grabY = 0f
-            if (d.item.isIconLike || d.item.kind == Kind.FOLDER) Unit else {
-                val g = pager.getChildAt(0) as CellGrid
-                grabX = (d.item.w - 1) * g.cw / 2; grabY = (d.item.h - 1) * g.ch / 2
-            }
-            if (overlays.childCount > 0) closeAll()
-            if (!d.isNew && d.parent == null) d.source.alpha = .25f
-            showDropBar(d)
+            if (d.refused || hypot(x - d.x0, y - d.y0) < 12.dp) return
+            if (Store.layoutLocked) { d.refused = true; toast("Your layout is locked. Choose “Unlock layout” to move things"); return }
+            pickUp(d)
         }
-        grids().forEach { it.clearGhost() }
+        shadow?.let { it.translationX = x + d.dx - it.layoutParams.width / 2f; it.translationY = y + d.dy - it.layoutParams.height / 2f }
         val dir = if (x < 22.dp) -1 else if (x > root.width - 22.dp) 1 else 0
         if (dir != flipDir) {
             flipDir = dir; root.removeCallbacks(flipper)
             if (dir != 0) root.postDelayed(flipper, 550)
         }
         for (n in 0 until dropBar.childCount) dropBar.getChildAt(n).alpha = if (overBar(dropBar.getChildAt(n), x, y)) 1f else .7f
-        if (y < dropBar.height) return
-        val t = target(d, x, y) ?: return
-        if (t.onto == null && t.x >= 0) t.grid.ghost(t.x, t.y, if (t.page == Item.DOCK) 1 else size(d).first, if (t.page == Item.DOCK) 1 else size(d).second)
-        else t.onto?.let { t.grid.ghost(it.x, it.y, it.w, it.h) }
+        preview(if (y < dropBar.height) null else target(d, x, y), d)
     }
 
-    private class Target(val grid: CellGrid, val page: Int, val x: Int, val y: Int, val onto: Item?)
+    /** Shows where a drop would land: icons in the way slide aside, and an icon about to become a folder grows. */
+    private fun preview(t: Target?, d: Drag? = null) {
+        val moves = t?.moves.orEmpty().associateBy { it.item }
+        for (g in grids()) {
+            g.clearGhost()
+            for (n in 0 until g.childCount) {
+                val v = g.getChildAt(n); val i = v.tag as Item; val m = moves[i]
+                // An icon trading places with one on another page or in the dock just fades.
+                val here = m != null && m.page == i.page
+                val tx = if (here) (m!!.x - i.x) * g.cw else 0f; val ty = if (here) (m!!.y - i.y) * g.ch else 0f
+                val k = if (i === t?.onto) 1.14f else 1f
+                val al = if (d != null && v === d.source) .15f else if (m != null && !here) .35f else 1f
+                val want = listOf(tx, ty, k, al)
+                if (v.getTag(R.id.preview) == want || (v.getTag(R.id.preview) == null && want == REST)) continue
+                v.setTag(R.id.preview, want)
+                v.animate().translationX(tx).translationY(ty).scaleX(k).scaleY(k).alpha(al).setDuration(200).setInterpolator(Theme.ease).start()
+            }
+        }
+        if (t == null || d == null) return
+        if (t.onto != null) t.grid.ghost(t.onto.x, t.onto.y, t.onto.w, t.onto.h)
+        else if (t.x >= 0) size(d).let { (w, h) -> t.grid.ghost(t.x, t.y, w, h) }
+    }
+
+    private class Target(val grid: CellGrid, val page: Int, val x: Int, val y: Int, val onto: Item?, val moves: List<Move> = emptyList())
 
     private fun size(d: Drag) = if (d.parent?.kind == Kind.STACK) d.parent.w to d.parent.h else d.item.w to d.item.h
 
-    /** Works out where a drop at (x, y) would go: onto an item, or into the nearest free cells. */
+    /** Where a drop would go: onto an item, into a cell (moving what's there), or the nearest free cells. */
     private fun target(d: Drag, x: Float, y: Float): Target? {
         val inDock = Store.dockOn && y >= dock.top && !d.item.isWidgetLike && d.item.kind != Kind.STACK
         val g = if (inDock) dock else pager.getChildAt(pager.page) as? CellGrid ?: return null
         val p = if (inDock) Item.DOCK else pager.page
-        val gx = x - (if (inDock) dock.left else 0) - g.paddingLeft; val gy = y - (if (inDock) dock.top else 0) - g.paddingTop
+        // Measured from the middle of what's being carried, which is what the eye lines up.
+        val gx = x + d.dx - (if (inDock) dock.left else 0) - g.paddingLeft; val gy = y + d.dy - (if (inDock) dock.top else 0) - g.paddingTop
         val fx = (gx / g.cw).toInt().coerceIn(0, g.cols - 1); val fy = (gy / g.ch).toInt().coerceIn(0, g.rows - 1)
         val except = if (d.parent == null) d.item else null
         val under = layout.at(p, fx, fy, except)
         if (under != null && under !== d.parent) {
-            // Middle of an icon merges; its edges mean "next to it".
-            val central = d.item.isWidgetLike || abs(gx / g.cw - fx - .5f) < .32f
+            // Squarely on top of an icon makes a folder; anywhere else in its cell takes its place.
+            val central = d.item.isWidgetLike || (abs(gx / g.cw - fx - .5f) < .24f && abs(gy / g.ch - fy - .5f) < .24f)
             val merges = (d.item.isIconLike && (under.isIconLike || under.kind == Kind.FOLDER)) ||
                 (d.item.isWidgetLike && (under.isWidgetLike || under.kind == Kind.STACK))
             if (merges && central) return Target(g, p, under.x, under.y, under)
         }
         val (w, h) = size(d)
-        val cx = ((gx - grabX) / g.cw - .5f).roundToInt(); val cy = ((gy - grabY) / g.ch - .5f).roundToInt()
+        val cx = (gx / g.cw - w / 2f).roundToInt().coerceIn(0, (g.cols - w).coerceAtLeast(0))
+        val cy = (gy / g.ch - h / 2f).roundToInt().coerceIn(0, (g.rows - h).coerceAtLeast(0))
+        if (under == null || under !== d.parent) layout.makeRoom(p, cx, cy, w, h, g.cols, g.rows, d.item)?.let { return Target(g, p, cx, cy, null, it) }
         val spot = layout.nearest(p, cx, cy, w, h, g.cols, g.rows, except) ?: return Target(g, p, -1, -1, null)
         return Target(g, p, spot.first, spot.second, null)
     }
@@ -1186,6 +1240,7 @@ class HomeActivity : Activity() {
         if (t.onto != null && t.onto in layout.items) {
             layout.merge(t.onto, d.item)
         } else {
+            for (m in t.moves) { m.item.page = m.page; m.item.x = m.x; m.item.y = m.y }
             d.item.page = t.page; d.item.x = t.x; d.item.y = t.y
             d.item.w = w; d.item.h = h
             if (d.item !in layout.items) layout.items += d.item
@@ -1305,6 +1360,7 @@ class HomeActivity : Activity() {
 
     companion object {
         const val HOST_ID = 1024
+        private val REST = listOf(0f, 0f, 1f, 1f)
         private const val REQ_BIND = 1
         private const val REQ_CONFIGURE = 2
         private const val REQ_RECONFIGURE = 3
