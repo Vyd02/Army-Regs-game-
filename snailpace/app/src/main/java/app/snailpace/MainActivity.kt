@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
@@ -27,6 +28,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle as DayStyle
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -63,6 +66,7 @@ private val Ink = Color(0xFF231432)
 private val Leaf = Color(0xFFAEE05C)
 private val Moss = Color(0xFF6FA82E)
 private val Coral = Color(0xFFE83E68)
+private val CoralText = Color(0xFFFF8596) // lighter coral, readable on ink
 private val Butter = Color(0xFFFFF0B0)
 private val Plum = Color(0xFF3A2450)
 private val Lilac = Color(0xFFCDBBDD)
@@ -86,7 +90,7 @@ class MainActivity : ComponentActivity() {
         store = Store(this)
         setContent {
             CompositionLocalProvider(LocalTextStyle provides TextStyle(fontFamily = Outfit, fontSize = 16.sp, lineHeight = 23.sp, color = Color.White)) {
-                key(changes) { Home(store, counting) }
+                Home(remember(changes) { Snapshot(store) }, store, counting)
             }
         }
     }
@@ -100,6 +104,17 @@ class MainActivity : ComponentActivity() {
     override fun onPause() { store.prefs.unregisterOnSharedPreferenceChangeListener(listener); super.onPause() }
 }
 
+/** What the screen shows, read from the store in one go. */
+private class Snapshot(store: Store) {
+    val today: LocalDate = LocalDate.now()
+    val history = store.history()
+    val day = history[today] ?: Day()
+    val apps = Tracked.entries.map { it to store.count(it.pkg) }.sortedByDescending { it.second }
+    val limit = store.limit
+    val bubble = store.bubble
+    val nudge = store.nudge
+}
+
 private fun serviceOn(c: Context): Boolean {
     val me = ComponentName(c, SnailService::class.java)
     return Settings.Secure.getString(c.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
@@ -109,18 +124,19 @@ private fun serviceOn(c: Context): Boolean {
 @Composable private fun Title(s: String, size: TextUnit = 24.sp, color: Color = Color.White, modifier: Modifier = Modifier) =
     Text(s, modifier, color = color, fontFamily = Titan, fontSize = size, lineHeight = size * 1.1f)
 
-@Composable private fun Home(store: Store, counting: Boolean) {
-    val total = store.total()
-    val limit = store.limit
+@Composable private fun Home(s: Snapshot, store: Store, counting: Boolean) {
+    val total = s.day.reels
+    val limit = s.limit
     Column(Modifier.fillMaxSize().background(Ink).verticalScroll(rememberScrollState(), true)) {
         Hero(total, limit)
         Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 560.dp).padding(horizontal = 20.dp)
             .padding(top = 28.dp).navigationBarsPadding().padding(bottom = 28.dp), Arrangement.spacedBy(36.dp)) {
             if (!counting) Setup()
-            Trail(total, store.seconds())
-            Week(store, limit)
-            Apps(store, total)
-            Options(store, limit)
+            Progress(s.history, s.today, limit)
+            EveryDay(s.history, s.today)
+            Trail(total, s.day.seconds)
+            Apps(s.apps, total)
+            Options(s, store)
             Text("Counts stay on this phone. Snailpace has no internet permission, and it only listens for scrolling in the five apps above.",
                 color = Lilac, fontSize = 14.sp, lineHeight = 20.sp)
         }
@@ -225,40 +241,107 @@ private fun span(s: Int) = when {
     else -> "${s / 3600} h ${s % 3600 / 60} min"
 }
 
-@Composable private fun Week(store: Store, limit: Int) {
-    val today = LocalDate.now()
-    val days = (6L downTo 0L).map(today::minusDays)
-    val counts = days.map(store::total)
-    val top = maxOf(counts.max(), limit) * 1.1f
+private enum class Range(val label: String, val bars: Int, val daysPerBar: Int) {
+    WEEK("7 days", 7, 1), MONTH("30 days", 30, 1), QUARTER("12 weeks", 12, 7)
+}
+private class Bar(val from: LocalDate, val to: LocalDate, val value: Int?)
+
+private fun date(d: LocalDate) = d.format(DateTimeFormatter.ofPattern("MMM d"))
+private fun reels(n: Int) = if (n == 1) "1 reel" else "$n reels"
+
+@Composable private fun Progress(history: History, today: LocalDate, limit: Int) {
+    var range by rememberSaveable { mutableStateOf(Range.WEEK) }
+    var picked by rememberSaveable { mutableIntStateOf(-1) }
+    val trend = history.trend(today)
+    val bars = (range.bars - 1 downTo 0).map { i ->
+        val to = today.minusDays(i.toLong() * range.daysPerBar)
+        Bar(to.minusDays(range.daysPerBar - 1L), to, history.average(to, range.daysPerBar)?.roundToInt())
+    }
     Column {
-        Title("This week")
-        Text("Average ${counts.average().roundToInt()} a day. The line is your limit.", Modifier.padding(top = 4.dp, bottom = 16.dp), color = Lilac)
-        Box(Modifier.fillMaxWidth()) {
-            Box(Modifier.fillMaxWidth().padding(top = BAR - (BAR - 20.dp) * (limit / top)).height(2.dp).background(Butter))
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
-                days.forEachIndexed { i, d ->
-                    val name = d.dayOfWeek.getDisplayName(DayStyle.SHORT, Locale.getDefault())
-                    Column(Modifier.weight(1f).semantics(true) { contentDescription = "$name ${counts[i]} reels" }, horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.height(BAR), Alignment.BottomCenter) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("${counts[i]}", Modifier.background(Ink).padding(horizontal = 4.dp), fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
-                                Box(Modifier.fillMaxWidth().height(((BAR - 20.dp) * (counts[i] / top)).coerceAtLeast(4.dp))
-                                    .background(if (counts[i] >= limit) Coral else Leaf, RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)))
-                            }
+        Title("Are you slowing down?")
+        Title(trend.title, 40.sp, when (trend.direction) { Direction.BETTER -> Leaf; Direction.WORSE -> CoralText; else -> Butter }, Modifier.padding(top = 10.dp))
+        Text(trend.detail, Modifier.padding(top = 6.dp, bottom = 20.dp), color = Lilac)
+
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Plum).padding(4.dp)) {
+            Range.entries.forEach { r ->
+                Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(11.dp)).background(if (r == range) Leaf else Plum)
+                    .selectable(r == range, role = Role.Tab) { range = r; picked = -1 }, Alignment.Center) {
+                    Text(r.label, color = if (r == range) Ink else Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        val sel = bars.getOrNull(picked)
+        val average = history.average(today, range.bars * range.daysPerBar)?.roundToInt()
+        Text(when {
+            sel != null -> (if (sel.from == sel.to) date(sel.to) else "${date(sel.from)} to ${date(sel.to)}") + ": " +
+                (if (sel.value == null) "not counted" else reels(sel.value) + if (range == Range.QUARTER) " a day" else "")
+            average == null -> "Nothing recorded yet."
+            else -> "Average ${reels(average)} a day. Tap a bar for its number."
+        }, Modifier.padding(top = 14.dp, bottom = 12.dp))
+        Chart(bars, limit, range, today, picked) { picked = if (picked == it) -1 else it }
+        Text("The line is your limit of $limit.", Modifier.padding(top = 10.dp), color = Lilac, fontSize = 14.sp)
+    }
+}
+
+@Composable private fun Chart(bars: List<Bar>, limit: Int, range: Range, today: LocalDate, picked: Int, pick: (Int) -> Unit) {
+    val top = maxOf(bars.maxOf { it.value ?: 0 }, limit) * 1.1f
+    val week = range == Range.WEEK
+    Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().padding(top = BAR - (BAR - 20.dp) * (limit / top)).height(2.dp).background(Butter))
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(if (week) 8.dp else if (range == Range.MONTH) 3.dp else 5.dp), Alignment.Bottom) {
+            bars.forEachIndexed { i, b ->
+                val name = if (b.to == today) "Today" else b.to.dayOfWeek.getDisplayName(DayStyle.SHORT, Locale.getDefault())
+                Column(Modifier.weight(1f).selectable(i == picked) { pick(i) }
+                    .semantics(true) { contentDescription = "${date(b.to)}, ${b.value?.let(::reels) ?: "not counted"}" }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.height(BAR), Alignment.BottomCenter) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (week) Text(b.value?.toString() ?: "–", Modifier.background(Ink).padding(horizontal = 4.dp), fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+                            Box(Modifier.fillMaxWidth().height(((BAR - 20.dp) * ((b.value ?: 0) / top)).coerceAtLeast(3.dp))
+                                .background(when { i == picked -> Color.White; b.value == null -> Plum; b.value >= limit -> Coral; else -> Leaf },
+                                    RoundedCornerShape(topStart = if (week) 6.dp else 3.dp, topEnd = if (week) 6.dp else 3.dp)))
                         }
-                        Text(if (d == today) "Today" else name, Modifier.padding(top = 6.dp), fontSize = 13.sp, lineHeight = 18.sp,
-                            color = if (d == today) Color.White else Lilac, softWrap = false, overflow = TextOverflow.Visible)
                     }
+                    if (week) Text(name, Modifier.padding(top = 6.dp), fontSize = 13.sp, lineHeight = 18.sp,
+                        color = if (b.to == today) Color.White else Lilac, softWrap = false, overflow = TextOverflow.Visible)
                 }
             }
         }
     }
+    if (!week) Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.SpaceBetween) {
+        Text(date(bars.first().from), color = Lilac, fontSize = 13.sp); Text("Today", fontSize = 13.sp)
+    }
 }
 private val BAR = 150.dp
 
-@Composable private fun Apps(store: Store, total: Int) = Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-    Title("Where they went")
-    Tracked.entries.map { it to store.count(it.pkg) }.sortedByDescending { it.second }.forEach { (app, n) ->
+/** Every recorded day, newest first, each compared with the recorded day before it. */
+@Composable private fun EveryDay(history: History, today: LocalDate) {
+    var shown by rememberSaveable { mutableIntStateOf(7) }
+    val days = remember(history) { history.keys.sortedDescending() }
+    if (days.isEmpty()) return
+    Column {
+        Title("Every day")
+        Text(if (days.size == 1) "1 day recorded" else "${days.size} days recorded since ${date(days.last())}", Modifier.padding(top = 4.dp, bottom = 8.dp), color = Lilac)
+        days.take(shown).forEachIndexed { i, d ->
+            val day = history.getValue(d)
+            val change = days.getOrNull(i + 1)?.let { day.reels - history.getValue(it).reels }
+            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp).semantics(true) {}, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (d == today) "Today" else d.format(DateTimeFormatter.ofPattern(if (d.year == today.year) "EEE, MMM d" else "MMM d, yyyy")), fontWeight = FontWeight.SemiBold)
+                    Text(if (day.seconds == 0) "No time watching" else "${span(day.seconds)} watching".replaceFirstChar(Char::uppercase), color = Lilac, fontSize = 14.sp, lineHeight = 19.sp)
+                }
+                Text(when { d == today -> "so far"; change == null -> "first day"; change < 0 -> "${-change} fewer"; change > 0 -> "$change more"; else -> "same" },
+                    color = when { d == today || change == null || change == 0 -> Lilac; change < 0 -> Leaf; else -> CoralText }, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Title("${day.reels}", 24.sp, modifier = Modifier.width(68.dp).wrapContentWidth(Alignment.End))
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Plum))
+        }
+        if (days.size > shown) Box(Modifier.padding(top = 14.dp)) { Btn("Show older days", Plum, Color.White) { shown += 30 } }
+    }
+}
+
+@Composable private fun Apps(apps: List<Pair<Tracked, Int>>, total: Int) = Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Title("Where they went today")
+    apps.forEach { (app, n) ->
         Column {
             Row { Text(app.label, Modifier.weight(1f)); Text("$n", fontWeight = FontWeight.Bold) }
             Box(Modifier.padding(top = 5.dp).fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)).background(Plum)) {
@@ -268,7 +351,8 @@ private val BAR = 150.dp
     }
 }
 
-@Composable private fun Options(store: Store, limit: Int) = Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+@Composable private fun Options(s: Snapshot, store: Store) = Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    val limit = s.limit
     Title("Your pace")
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Daily limit", Modifier.weight(1f))
@@ -276,8 +360,8 @@ private val BAR = 150.dp
         Title("$limit", 26.sp, modifier = Modifier.width(72.dp).wrapContentWidth())
         Step("+", "Raise limit", limit < 500) { store.limit = limit + 10 }
     }
-    Toggle("Floating counter", "Shows over reels. Drag it anywhere.", store.bubble) { store.bubble = it }
-    Toggle("Nudge me at my limit", "Then again every 10 reels.", store.nudge) { store.nudge = it }
+    Toggle("Floating counter", "Shows over reels. Drag it anywhere.", s.bubble) { store.bubble = it }
+    Toggle("Nudge me at my limit", "Then again every 10 reels.", s.nudge) { store.nudge = it }
 }
 
 @Composable private fun Step(sign: String, label: String, on: Boolean, act: () -> Unit) =

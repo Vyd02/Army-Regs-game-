@@ -1,6 +1,10 @@
 package app.snailpace
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
@@ -13,6 +17,11 @@ import kotlin.math.abs
 /** Listens for scrolling in the tracked apps, works out which scrolls are reels, and counts them. */
 class SnailService : AccessibilityService() {
     private class Scroll(val time: Long, val from: Int, val dy: Int, val vertical: Boolean)
+
+    private var listening = false
+    private val dayMarker = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) = store.markDay()
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var store: Store
@@ -31,6 +40,9 @@ class SnailService : AccessibilityService() {
     override fun onServiceConnected() {
         store = Store(this)
         overlay = Overlay(this, store)
+        store.markDay()
+        registerReceiver(dayMarker, IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_DATE_CHANGED) })
+        listening = true
         if (BuildConfig.DEBUG) serviceInfo = serviceInfo.apply { packageNames = packageNames + FIXTURE }
     }
 
@@ -125,6 +137,7 @@ class SnailService : AccessibilityService() {
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
         if (::overlay.isInitialized) overlay.hide()
+        if (listening) unregisterReceiver(dayMarker)
         super.onDestroy()
     }
 

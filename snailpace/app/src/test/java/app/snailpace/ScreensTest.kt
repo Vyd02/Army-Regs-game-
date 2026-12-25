@@ -6,10 +6,13 @@ import android.graphics.Canvas
 import android.provider.Settings
 import android.view.View
 import android.view.View.MeasureSpec
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -24,13 +27,17 @@ import java.time.LocalDate
 /** Renders the real screens to build/screens so they can be looked at without a phone. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w412dp-h1500dp-xhdpi")
+@Config(sdk = [34], qualifiers = "w412dp-h2300dp-xhdpi")
 class ScreensTest {
     private val store = Store(getApplication())
 
     private fun seed(today: Int) {
         val e = store.prefs.edit()
-        listOf(31, 62, 18, 44, 27, 35).forEachIndexed { i, n -> e.putInt("c|${LocalDate.now().minusDays(6L - i)}|com.instagram.android", n) }
+        for (i in 1..80) if (i !in 33..35) {   // slowly improving, with a gap where counting was off
+            val d = LocalDate.now().minusDays(i.toLong())
+            val n = 18 + i / 2 + (i * 37) % 23
+            e.putInt("c|$d|com.instagram.android", n).putInt("s|$d", n * 21)
+        }
         e.apply()
         store.add("com.google.android.youtube", today / 4)
         store.add("com.instagram.android", today - today / 4)
@@ -42,6 +49,36 @@ class ScreensTest {
         File("build/screens").apply { mkdirs() }.resolve("$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertTrue(b.width > 0)
     }
+    @get:Rule val ui = createEmptyComposeRule()
+
+    /** Changing a setting must not throw the reader back to the top, and must show at once. */
+    @Test @Config(qualifiers = "w412dp-h800dp-xhdpi") fun changingLimitKeepsYourPlace() {
+        seed(22)
+        Robolectric.buildActivity(MainActivity::class.java).setup()
+        ui.onNodeWithContentDescription("Raise limit").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("Raise limit").assertIsDisplayed()
+        ui.onNodeWithText("50").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Floating counter").performScrollTo().assertIsOn().performClick().assertIsOff()
+    }
+    @Test fun rangesAndOlderDays() {
+        seed(22)
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        ui.onNodeWithText("78 days recorded since", substring = true).assertExists()
+        ui.onNodeWithText("30 days").performClick(); ui.waitForIdle(); save(a.window.decorView, "month")
+        ui.onNodeWithText("12 weeks").performClick(); ui.waitForIdle(); save(a.window.decorView, "quarter")
+        val old = LocalDate.now().minusDays(20).format(java.time.format.DateTimeFormatter.ofPattern("MMM d"))
+        ui.onAllNodesWithText(old, substring = true).assertCountEquals(0)
+        ui.onNodeWithText("Show older days").performScrollTo().performClick()
+        ui.onNodeWithText(old, substring = true).assertExists()
+    }
+    @Test fun aDayWithCountingOnAndNoReelsIsAZero() {
+        assertTrue(store.history().isEmpty())
+        store.markDay()
+        assertEquals(mapOf(LocalDate.now() to Day(0, 0)), store.history())
+        store.add("com.instagram.android", 3); store.add("com.google.android.youtube", 2); store.addSeconds(9)
+        assertEquals(Day(5, 9), store.history()[LocalDate.now()])
+    }
+
     private fun home(name: String, on: Boolean) {
         if (on) Settings.Secure.putString(getApplication().contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, ComponentName(getApplication(), SnailService::class.java).flattenToString())

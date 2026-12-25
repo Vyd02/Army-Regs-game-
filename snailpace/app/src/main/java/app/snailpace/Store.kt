@@ -28,7 +28,26 @@ class Store(context: Context) {
     fun count(pkg: String, day: LocalDate = LocalDate.now()) = prefs.getInt("c|$day|$pkg", 0)
     fun total(day: LocalDate = LocalDate.now()): Int =
         prefs.all.entries.sumOf { (k, v) -> if (k.startsWith("c|$day|")) v as Int else 0 }
-    fun seconds(day: LocalDate = LocalDate.now()) = prefs.getInt("s|$day", 0)
+
+    /** Notes that counting was on today, so a day with no reels is kept as a real zero. */
+    fun markDay() { val key = "d|${LocalDate.now()}"; if (key !in prefs) prefs.edit().putBoolean(key, true).apply() }
+
+    /** Every recorded day. Nothing is ever deleted. */
+    fun history(): History {
+        val days = HashMap<LocalDate, Day>()
+        for ((key, v) in prefs.all) {
+            val part = key.split('|')
+            if (part.size < 2 || part[0] !in setOf("c", "s", "d")) continue
+            val date = runCatching { LocalDate.parse(part[1]) }.getOrNull() ?: continue
+            val day = days[date] ?: Day()
+            days[date] = when (part[0]) {
+                "c" -> day.copy(reels = day.reels + v as Int)
+                "s" -> day.copy(seconds = v as Int)
+                else -> day
+            }
+        }
+        return days
+    }
 
     var limit by int("limit", 40)
     var bubble by bool("bubble")
